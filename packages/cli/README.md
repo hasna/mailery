@@ -98,8 +98,9 @@ and higher send limits are paid-tier features (`pro` / `scale`).
 ```sh
 # 1. Choose pro or scale and retain this explicit key for this purchase.
 #    The returned URL goes directly to the hosted payment page.
-#    Opens the browser when interactive, then polls until entitlement is active.
-#    --no-wait skips polling.
+#    In a human interactive terminal, opens/shows the URL, then waits for pro.
+#    JSON or headless use returns the URL immediately without polling.
+#    --no-wait also skips polling in an interactive terminal.
 mailery subscribe pro --idempotency-key 'my-pro-purchase-001'
 
 # 2. Connect a domain you already own and publish the returned DNS records.
@@ -133,12 +134,12 @@ Read `mailery terms --json` before signup. Pass `--accept-terms <exact-version>`
 Choose a paid plan or send-credit pack and provide a stable purchase key. The URL goes directly to the hosted payment page. The CLI has no billing-country or residence-country prompts or flags; the payment page collects billing details.
 
 ```sh
-mailery subscribe pro --idempotency-key 'my-pro-purchase-001' --no-wait --json
-mailery subscribe scale --idempotency-key 'my-scale-purchase-001' --no-wait --json
+mailery subscribe pro --idempotency-key 'my-pro-purchase-001' --json
+mailery subscribe scale --idempotency-key 'my-scale-purchase-001' --json
 mailery billing buy-credits 1000 --idempotency-key 'my-credit-purchase-001' --json
 ```
 
-Checkout requires a caller-supplied stable purchase key, 8–200 printable ASCII characters after trimming. Keep that key and the exact plan or credit-pack selection after a timeout or uncertain outcome; the client reuses them on retries. A deliberate separate purchase needs a new key. Use `mailery subscribe pro --resume` or `getBillingStatus()` to observe entitlement without opening another payment page.
+Checkout requires a caller-supplied stable purchase key, 8–200 printable ASCII characters after trimming. Keep that key and the exact plan or credit-pack selection after a timeout or uncertain outcome; the client reuses them on retries. A deliberate separate purchase needs a new key. A fresh JSON or headless subscription command immediately returns the payment URL (`checkout_url`, `waited: false`) and makes no status request. Human interactive use opens/shows that URL and then polls; `--no-wait` skips that polling. Use `mailery subscribe pro --resume` (also supported with `--json`) to poll only, without creating or opening another payment page. It succeeds only when the newest subscription is the requested plan, active or trialing, with a future period end or no period end. Credits and other plans do not establish that subscription. `getBillingStatus()` reads the full account overview.
 
 New wallet funding stays disabled (`wallet_funding_disabled`). `billing add-funds` accepts only an amount, explicit confirmation and a stable key for supported existing request replay; it does not collect country declarations.
 
@@ -212,7 +213,8 @@ changed paid surface retain their existing copy.
 | `account delete --password <pw> --confirm-email <email>` | Permanently delete the account and everything in it (irreversible); refuses unless the typed email matches the session identity, and while a subscription is still active |
 | `keys create --scopes <csv> [--name]` | Mint an API key (shown once; store securely) |
 | `keys list` / `keys revoke <id>` / `keys revoke --all` | Manage keys (revoke `--all` = break-glass) |
-| `subscribe <pro\|scale> --idempotency-key <key> [--no-wait]` | Open the hosted payment page directly, then poll entitlement |
+| `subscribe <pro\|scale> --idempotency-key <key> [--no-wait] [--json]` | Return the hosted payment URL immediately for JSON/headless use; human interactive use opens/shows it and polls the selected subscription unless `--no-wait` |
+| `subscribe <pro\|scale> --resume [--json]` | Poll only for the selected newest active/trialing subscription with an unexpired or absent period end; never creates checkout |
 | `billing buy-credits <credits> --idempotency-key <key>` | Open the hosted payment page for a send-credit pack |
 | `billing order <order-id>` | Review an existing historical order and pending payment-page Terms intent |
 | `billing confirm-order <order-id> --language <en\|ro> --checkout-protocol stripe-terms-v1 --checkout-terms-version <version> --idempotency-key <key>` | Continue a historical order to the hosted payment page without recording Terms acceptance |
@@ -274,7 +276,7 @@ Tools (32): `create_checkout`, `get_checkout_order`, `confirm_checkout_order`, `
 
 Use `create_checkout` with `{ "kind": "subscription", "plan": "pro", "idempotencyKey": "my-pro-purchase-001" }` or `{ "kind": "credit_pack", "credits": 1000, "idempotencyKey": "my-credit-purchase-001" }`. It requires a user session and returns the hosted payment URL. Supply exactly one selection: `plan` for a subscription, `credits` for a credit pack. No country declaration or order-confirmation tool is required for a new purchase.
 
-Checkout requires a caller-supplied stable purchase key, 8–200 printable ASCII characters after trimming. Keep that key and the exact plan or credit-pack selection after a timeout or uncertain outcome; the client reuses them on retries. A deliberate separate purchase needs a new key. Use `mailery subscribe pro --resume` or `getBillingStatus()` to observe entitlement without opening another payment page.
+Checkout requires a caller-supplied stable purchase key, 8–200 printable ASCII characters after trimming. Keep that key and the exact plan or credit-pack selection after a timeout or uncertain outcome; the client reuses them on retries. A deliberate separate purchase needs a new key. A fresh JSON or headless subscription command immediately returns the payment URL (`checkout_url`, `waited: false`) and makes no status request. Human interactive use opens/shows that URL and then polls; `--no-wait` skips that polling. Use `mailery subscribe pro --resume` (also supported with `--json`) to poll only, without creating or opening another payment page. It succeeds only when the newest subscription is the requested plan, active or trialing, with a future period end or no period end. Credits and other plans do not establish that subscription. `getBillingStatus()` reads the full account overview.
 
 
 ## License

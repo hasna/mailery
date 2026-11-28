@@ -36,7 +36,7 @@ A successful build or packed-file test does not establish publication. Verify th
 New purchases go directly to the hosted payment page through `stripe-direct-v1`. Choose a `pro` or `scale` subscription or a send-credit pack; supply an explicit stable purchase key. The client does not ask for billing or residence country; billing details are collected on the payment page.
 
 ```sh
-mailery subscribe pro --idempotency-key 'my-pro-purchase-001' --no-wait --json
+mailery subscribe pro --idempotency-key 'my-pro-purchase-001' --json
 mailery billing buy-credits 1000 --idempotency-key 'my-credit-purchase-001' --json
 ```
 
@@ -53,7 +53,7 @@ const checkoutUrl = await mailery.createCheckout({
 
 MCP exposes 32 tools, including `create_checkout` with the same explicit selection and stable key. Checkout requires an authenticated user session. Give the returned URL to the buyer to complete payment.
 
-Checkout requires a caller-supplied stable purchase key, 8–200 printable ASCII characters after trimming. Keep that key and the exact plan or credit-pack selection after a timeout or uncertain outcome; the client reuses them on retries. A deliberate separate purchase needs a new key. Use `mailery subscribe pro --resume` or `getBillingStatus()` to observe entitlement without opening another payment page. Free signup still requires explicit acceptance of the current Terms version.
+Checkout requires a caller-supplied stable purchase key, 8–200 printable ASCII characters after trimming. Keep that key and the exact plan or credit-pack selection after a timeout or uncertain outcome; the client reuses them on retries. A deliberate separate purchase needs a new key. A new CLI subscription in JSON mode or with piped output returns the checkout URL immediately. After payment, `mailery subscribe pro --resume --json` waits for the current Pro subscription to become active. SDK callers can inspect the current subscription in `getBillingStatus()`. Free signup still requires explicit acceptance of the current Terms version.
 
 Show the exact Terms link and version to the person. Run `mailery terms --accept <exact-version>` or MCP `accept_terms` only after an explicit yes from the person or an agent they authorized. Never select a default/latest version. The server refuses a version that is not currently published. CLI signup JSON includes `data.terms` on success and `error.terms` on any failure after successful discovery. Object-valued error details also retain `details.terms`; unrelated detail fields and non-object details are preserved. MCP signup includes `terms` after discovery. A version-race error (`terms_version_changed`, HTTP 409) supplies newer authoritative Terms: both clients prefer that server version and resolve its URL against the configured API base, including the copy in server error details. Other later errors retain the successful preflight URL and exact version. A failed Terms preflight adds no discovery fields. Neither client fetches Terms again after signup. `mailery terms --json` and MCP `get_terms` expose `url` and `version` directly in their discovery result. SDK method response shapes are unchanged.
 

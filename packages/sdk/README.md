@@ -98,7 +98,7 @@ Subclasses: `MaileryAuthRequiredError` (missing credential, no request made),
 `MaileryTimeoutError` (`waitForEntitlement` deadline), and
 `NotYetAvailableError` (route not shipped yet).
 
-Checkout requires a caller-supplied stable purchase key, 8–200 printable ASCII characters after trimming. Keep that key and the exact plan or credit-pack selection after a timeout or uncertain outcome; the client reuses them on retries. A deliberate separate purchase needs a new key. Use `mailery subscribe pro --resume` or `getBillingStatus()` to observe entitlement without opening another payment page.
+Checkout requires a caller-supplied stable purchase key, 8–200 printable ASCII characters after trimming. Keep that key and the exact plan or credit-pack selection after a timeout or uncertain outcome; the client reuses them on retries. A deliberate separate purchase needs a new key. A new CLI subscription in JSON mode or with piped output returns the checkout URL immediately. After payment, `mailery subscribe pro --resume --json` waits for the current Pro subscription to become active. SDK callers can inspect the current subscription in `getBillingStatus()`.
 
 ## Direct checkout and retries
 

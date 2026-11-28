@@ -172,9 +172,21 @@ async function sleep(deps: CliDeps, ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function isEntitled(overview: { subscriptions?: Array<{ status?: string }>; balance?: number }): boolean {
-  const sub = overview.subscriptions?.some((s) => s.status === "active" || s.status === "trialing");
-  return Boolean(sub) || (overview.balance ?? 0) > 0;
+/** Billing returns subscriptions newest first; only that row grants the selected plan. */
+function hasRequestedSubscription(overview: { subscriptions?: Array<{ status?: string; plan?: string; currentPeriodEnd?: string | null }> }, plan: "pro" | "scale", now: number): boolean {
+  const latest = overview.subscriptions?.[0];
+  if (!latest || latest.plan !== plan || !["active", "trialing"].includes(latest.status ?? "")) return false;
+  if (latest.currentPeriodEnd === null || latest.currentPeriodEnd === undefined) return true;
+  // Accept the timestamp format the service returns, and reject date rollover
+  // (Date.parse alone normalizes values such as February 31).
+  const end = latest.currentPeriodEnd;
+  if (typeof end !== "string") return false;
+  const timestamp = /^(\d{4}-\d{2}-\d{2})T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.exec(end);
+  if (!timestamp) return false;
+  const calendarDay = timestamp[1]!;
+  const midnight = new Date(calendarDay + "T00:00:00Z");
+  if (!Number.isFinite(midnight.getTime()) || midnight.toISOString().slice(0, 10) !== calendarDay) return false;
+  return Date.parse(end) > now;
 }
 
 // ─── account export (page walk) ──────────────────────────────────────────────
@@ -979,25 +991,25 @@ export function buildProgram(deps: CliDeps): Command {
         throw new MaileryError((json ? english : countryCopy).planRequired, { code: "cli_usage_error" });
       }
       const url = opts.resume ? undefined : await client.createCheckout({ kind: "subscription", plan, idempotencyKey: requirePurchaseKey(opts.idempotencyKey, json) });
-      if (url && deps.interactive) deps.openBrowser?.(url);
-      if (!opts.wait) {
+      if (url && deps.interactive && !json) deps.openBrowser?.(url);
+      if (!opts.resume && (!opts.wait || json || !deps.interactive)) {
         ok(deps, json, { plan, checkout_url: url, waited: false }, [`${countryCopy.checkoutLabel} ${url}`, countryCopy.completePayment(plan)]);
         return;
       }
-      if (!json) deps.stderr(`${url ? `${countryCopy.checkoutLabel} ${url}\n` : ""}${countryCopy.waiting}`);
+      if (!json) deps.stderr(`${url ? `${countryCopy.checkoutLabel} ${url}\n` : ""}${countryCopy.waiting(plan)}`);
       const timeoutMs = Math.max(1, Number(opts.timeout) || 300) * 1000;
       const intervalMs = Math.max(1, Number(opts.interval) || 3) * 1000;
       const deadline = Date.now() + timeoutMs;
       for (;;) {
         const overview = await client.getBillingStatus();
-        if (isEntitled(overview)) {
+        if (hasRequestedSubscription(overview, plan, Date.now())) {
           if (!json) deps.stderr(`${countryCopy.active}\n`);
-          ok(deps, json, { plan, checkout_url: url, waited: true, entitled: true, balance: overview.balance, subscriptions: overview.subscriptions }, `${countryCopy.entitlementActive} ${overview.balance === undefined ? "?" : number(overview.balance)}.`);
+          ok(deps, json, { plan, checkout_url: url, waited: true, entitled: true, subscription_active: true, balance: overview.balance, subscriptions: overview.subscriptions }, countryCopy.subscriptionActive(plan, overview.balance === undefined ? "?" : number(overview.balance)));
           return;
         }
         if (Date.now() + intervalMs >= deadline) {
           if (!json) deps.stderr(`${countryCopy.timedOut}\n`);
-          fail(deps, json, { code: "entitlement_timeout", message: (json ? english : countryCopy).entitlementTimeout(json ? String(Math.round(timeoutMs / 1000)) : number(Math.round(timeoutMs / 1000))), hint: (json ? english : countryCopy).entitlementHint });
+          fail(deps, json, { code: "entitlement_timeout", message: (json ? english : countryCopy).entitlementTimeout(plan, json ? String(Math.round(timeoutMs / 1000)) : number(Math.round(timeoutMs / 1000))), hint: (json ? english : countryCopy).entitlementHint });
           return;
         }
         if (!json) deps.stderr(".");

@@ -176,15 +176,15 @@ test("malformed, unreadable and uncertain language preferences refuse explicitly
 });
 
 
-test("Romanian entitlement output formats numbers while JSON preserves neutral numeric values", async () => {
+test("Romanian selected-subscription output formats credit balance while JSON identifies the active plan", async () => {
   for (const json of [false, true]) {
-    const h = harness("ro", () => ({ body: { balance: 1234, subscriptions: [] } }));
+    const h = harness("ro", () => ({ body: { balance: 1234, subscriptions: [{ plan: "pro", status: "active" }] } }));
     await runCli(argv("subscribe", "pro", "--resume", ...(json ? ["--json"] : [])), h.deps);
     expect(h.exitCode()).toBe(0);
     expect(h.calls).toHaveLength(1);
     expect(h.calls[0]!.method).toBe("GET");
     if (json) expect((parseJsonOut(h.out()).data as { balance: number }).balance).toBe(1234);
-    else expect(h.out()).toContain("Acces activ. Sold: 1.234.");
+    else expect(h.out()).toContain("Abonamentul pro este activ. Soldul creditelor: 1.234.");
   }
 });
 

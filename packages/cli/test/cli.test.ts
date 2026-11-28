@@ -498,25 +498,29 @@ describe("subscribe", () => {
     expect(h.calls.some((c) => c.path === "/api/v1/billing/overview")).toBe(false);
   });
 
-  test("polls billing until entitled, then reports active", async () => {
+  test("interactive human checkout shows the URL before polling the selected subscription", async () => {
     let polls = 0;
     const h = harness({
+      interactive: true,
       env: { MAILERY_SESSION_TOKEN: SESSION },
       route: (c) => {
         if (c.path === "/api/v1/billing/checkout") return { body: { url: "https://stripe.test/c/1" } };
         if (c.path === "/api/v1/billing/overview") {
+          expect(h.err()).toContain("https://stripe.test/c/1");
           polls += 1;
-          return polls >= 2
-            ? { body: { balance: 0, plans: {}, credit_packs: {}, subscriptions: [{ status: "active", plan: "starter" }], ledger: [] } }
-            : { body: { balance: 0, plans: {}, credit_packs: {}, subscriptions: [], ledger: [] } };
+          return { body: { balance: 0, subscriptions: polls >= 2 ? [{ status: "active", plan: "pro" }] : [] } };
         }
         return { body: {} };
       },
     });
-    await runCli(argv("subscribe", "pro", "--idempotency-key", "stable-purchase-key", "--json"), h.deps);
-    const env = parseJsonOut(h.out());
-    expect((env.data as { entitled: boolean }).entitled).toBe(true);
+    const opened: string[] = [];
+    h.deps.openBrowser = url => { opened.push(url); };
+    await runCli(argv("subscribe", "pro", "--idempotency-key", "stable-purchase-key"), h.deps);
+    expect(h.exitCode()).toBe(0);
+    expect(h.out()).toContain("pro subscription active");
     expect(polls).toBe(2);
+    expect(opened).toEqual(["https://stripe.test/c/1"]);
+    expect(h.calls.filter(call => call.method === "POST")).toHaveLength(1);
   });
 });
 
@@ -536,48 +540,41 @@ describe("Checkout retry and resume", () => {
     }
   });
 
-  test("--resume polls entitlement without any Checkout creation", async () => {
+  test("--resume polls the selected subscription without any Checkout creation", async () => {
     const h = harness({
       env: { MAILERY_SESSION_TOKEN: SESSION },
       route: (c) => c.path === "/api/v1/billing/overview"
-        ? { body: { balance: 1000, plans: {}, credit_packs: {}, subscriptions: [], ledger: [] } }
+        ? { body: { balance: 1000, subscriptions: [{ plan: "pro", status: "active" }] } }
         : { status: 500, body: { error: { code: "unexpected", message: "unexpected mutation" } } },
     });
     await runCli(argv("subscribe", "pro", "--resume", "--json"), h.deps);
     expect(h.calls.map((c) => [c.method, c.path])).toEqual([["GET", "/api/v1/billing/overview"]]);
-    expect(parseJsonOut(h.out()).data).toMatchObject({ entitled: true, waited: true });
+    expect(parseJsonOut(h.out()).data).toMatchObject({ plan: "pro", entitled: true, subscription_active: true, waited: true });
   });
 
-  test("credit-only resume reports entitlement without claiming an active subscription", async () => {
+  test("credit-only resume times out without claiming the requested subscription active", async () => {
     const h = harness({
       env: { MAILERY_SESSION_TOKEN: SESSION },
-      route: (c) => c.path === "/api/v1/billing/overview"
-        ? { body: { balance: 1000, plans: {}, credit_packs: {}, subscriptions: [], ledger: [] } }
-        : { status: 500, body: { error: { code: "unexpected", message: "unexpected mutation" } } },
+      route: () => ({ body: { balance: 1000, subscriptions: [] } }),
     });
     let browserOpens = 0;
     h.deps.interactive = true;
     h.deps.openBrowser = () => { browserOpens += 1; };
-    await runCli(argv("subscribe", "pro", "--resume"), h.deps);
-    expect(h.exitCode()).toBe(0);
+    await runCli(argv("subscribe", "pro", "--resume", "--timeout", "1", "--interval", "3"), h.deps);
+    expect(h.exitCode()).toBe(1);
     expect(h.calls.map((c) => [c.method, c.path])).toEqual([["GET", "/api/v1/billing/overview"]]);
     expect(h.calls[0]!.auth).toBe(`Bearer ${SESSION}`);
     expect(browserOpens).toBe(0);
-    expect(h.out()).toContain("Entitlement active. Balance: 1,000.");
-    expect(h.out()).not.toContain("Subscription active");
+    expect(h.out()).toBe("");
+    expect(h.err()).toContain("pro subscription not active within 1s");
   });
 
   test("poll timeout directs the caller to resume-only observation", async () => {
-    const h = harness({
-      env: { MAILERY_SESSION_TOKEN: SESSION },
-      route: (c) => c.path === "/api/v1/billing/checkout"
-        ? { body: { url: "https://stripe.test/original" } }
-        : { body: { balance: 0, plans: {}, credit_packs: {}, subscriptions: [], ledger: [] } },
-    });
-    await runCli(argv("subscribe", "pro", "--idempotency-key", "stable-purchase-key", "--timeout", "1", "--interval", "3", "--json"), h.deps);
+    const h = harness({ env: { MAILERY_SESSION_TOKEN: SESSION }, route: () => ({ body: { balance: 0, subscriptions: [] } }) });
+    await runCli(argv("subscribe", "pro", "--resume", "--timeout", "1", "--interval", "3", "--json"), h.deps);
     expect(parseJsonOut(h.out()).error).toMatchObject({ code: "entitlement_timeout" });
     expect(parseJsonOut(h.out()).error!.hint).toContain("--resume");
-    expect(h.calls.filter((c) => c.method === "POST")).toHaveLength(1);
+    expect(h.calls.filter((c) => c.method === "POST")).toHaveLength(0);
   });
 
   test("--resume refuses creation options without provider I/O", async () => {

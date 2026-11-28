@@ -48,6 +48,7 @@ import type {
   MaileryApiKey,
   MaileryMailbox,
   MaileryAuthResult,
+  MailerySignupResult,
   MaileryBillingOverview,
   MaileryDomainRenewal,
   MaileryDomainRenewResult,
@@ -432,8 +433,8 @@ export class MaileryClient {
   }
 
   /** Create an account. Returns a session bootstrap and caches the session token on the client. */
-  async signup(input: SignupInput, clientDeclaration?: { name: string; version: string }): Promise<MaileryAuthResult> {
-    const result = await this.request<MaileryAuthResult>(ENDPOINTS.signup, { auth: "none", body: input, clientDeclaration });
+  async signup(input: SignupInput, clientDeclaration?: { name: string; version: string }): Promise<MailerySignupResult> {
+    const result = await this.request<MailerySignupResult>(ENDPOINTS.signup, { auth: "none", body: input, clientDeclaration });
     if (result.token) this.setSessionToken(result.token);
     return result;
   }

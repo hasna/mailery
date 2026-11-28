@@ -7,6 +7,9 @@ export function displayLanguage(env: Record<string, string | undefined>, saved?:
 
 const countryCopy = {
   en: {
+    signupMailFailed: "We couldn't send the verification email. Try `mailery verify --resend` later or contact support@mailery.co.",
+    signupMailSent: "Open the link in your verification email, then run `mailery verify`.",
+    signupMailUnknown: "Check your inbox for a verification link. If it hasn't arrived, run `mailery verify --resend`.",
     inboxThreadOption: "Restrict to a conversation thread id",
     jsonOption: "Emit a machine-readable JSON envelope", helpOption: "Display help for command", usage: "Usage:", optionsPlaceholder: "[options]", options: "Options:", arguments: "Arguments:", defaultLabel: "default:", error: "error:", hint: "hint:",
     languageCommand: "Show or save the display language (en or ro); API language flags are separate", languageSaved: "Display language saved:", languageCurrent: "Display language:", languageInvalid: "language must be en or ro", preferencesRead: "Cannot read the language preference. No request was sent.", preferencesInvalid: "Invalid language preference. No request was sent. Restore a valid language-only preference file.", preferencesWrite: "Could not verify the saved language preference. No request was sent. Check the preference file before retrying.", preferencesPath: "An absolute HOME, HASNA_HOME or HASNA_CONFIG_HOME is required for language preferences.",
@@ -37,6 +40,9 @@ const countryCopy = {
     command: "Show current paid-checkout country restrictions",
   },
   ro: {
+    signupMailFailed: "Nu am putut trimite mesajul de verificare. Încearcă mai târziu comanda `mailery verify --resend` sau scrie la support@mailery.co.",
+    signupMailSent: "Deschide linkul din mesajul de verificare, apoi rulează `mailery verify`.",
+    signupMailUnknown: "Caută mesajul de verificare în căsuța de e-mail. Dacă nu a sosit, rulează `mailery verify --resend`.",
     inboxThreadOption: "Limitează rezultatele la identificatorul unei conversații",
     jsonOption: "Emite un rezultat JSON pentru prelucrare automată", helpOption: "Afișează instrucțiunile comenzii", usage: "Utilizare:", optionsPlaceholder: "[opțiuni]", options: "Opțiuni:", arguments: "Argumente:", defaultLabel: "implicit:", error: "eroare:", hint: "indiciu:",
     languageCommand: "Afișează sau salvează limba afișării (en sau ro); opțiunile de limbă API sunt separate", languageSaved: "Limba afișării a fost salvată:", languageCurrent: "Limba afișării:", languageInvalid: "limba trebuie să fie en sau ro", preferencesRead: "Preferința de limbă nu poate fi citită. Nu s-a trimis nicio cerere.", preferencesInvalid: "Preferința de limbă nu este validă. Nu s-a trimis nicio cerere. Restabilește un fișier valid care conține doar limba.", preferencesWrite: "Salvarea preferinței de limbă nu a putut fi verificată. Nu s-a trimis nicio cerere. Verifică fișierul înainte de reîncercare.", preferencesPath: "Preferința de limbă necesită o cale absolută HOME, HASNA_HOME sau HASNA_CONFIG_HOME.",

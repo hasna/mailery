@@ -40,6 +40,12 @@ export interface MaileryAuthResult {
   tenant: MaileryTenant;
 }
 
+/** Older servers omit verification delivery details from the signup response. */
+export interface MailerySignupResult extends MaileryAuthResult {
+  email_verification_required?: boolean;
+  email_verification_sent?: boolean;
+}
+
 /** Response of GET /auth/me. `user` is null when the caller authenticated with an API key. */
 export interface MaileryMeResponse {
   user: MaileryUser | null;

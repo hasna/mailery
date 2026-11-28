@@ -3,22 +3,20 @@
 > Paid opening sells plans and send-credit packs only. Wallet add-funds, domains buy, domains setup --buy and domain renewals refuse new sales. The server returns wallet_funding_disabled or domain_sales_disabled. Existing request replay and purchase reconciliation remain supported. Connect a domain you already own with domains setup without --buy.
 
 **Email identity for agents.** One npm package — CLI, MCP server, and SDK — gives an agent
-a managed, deliverable email identity: signup, subscribe, buy a domain, send, and
+a managed, deliverable email identity: signup, subscribe, connect a domain, send, and
 receive. Every command is a thin call to the mailery.co API; there is **no local
 server, no self-host mode, ever**.
 
 Two steps intentionally happen in a browser — everything else is terminal-only: a
 one-time **email-verification** click (confirm it from the terminal with
-`mailery verify`) and the **Mailery order approval and payment flow** for `subscribe`.
+`mailery verify`) and the **hosted payment page** for `subscribe` or `billing buy-credits`.
 
 **The Free plan is real and needs no subscription**: every verified account gets
 1 agent identity on a shared subdomain and **3,000 emails/mo** — signup →
 verify → `keys create` → `mailboxes create` → `send` all work in the first
 minutes, no card. Paid plans add **custom domains**, more mailboxes, per-domain
 DMARC reports & policy management, and higher limits. On the paid path, *your
-own domain* is not a first-60-seconds
-step: the first `domains buy` is gated by an anti-fraud cooling-off (a settled
-payment on file **and** a ~7-day account age — see the heads-up below).
+own domain* can be connected after subscribing. New domain sales and wallet funding are disabled at paid opening; use a domain you already own.
 
 - CLI **and** MCP server in one binary (`mailery` and `mailery mcp`).
 - Agent-first UX: non-interactive flags for everything, a `--json` envelope on
@@ -92,42 +90,30 @@ mailery inbox --watch          # stream new messages as they arrive
 mailery read <message-id> --json
 ```
 
-## Upgrade path — your own domain (subscribe → buy → send)
+## Upgrade path — your own domain (subscribe → connect → send)
 
 Custom domains, more mailboxes, per-domain DMARC reports & policy management,
 and higher send limits are paid-tier features (`pro` / `scale`).
 
 ```sh
-# 1. subscribe to a paid identity tier — plan is `pro` or `scale` ("starter" is
-#    NOT a plan). Prints a Mailery order approval URL. The person reviews the
-#    order, then continues to Stripe. Terms acceptance happens on Stripe
-#    and applies only when payment succeeds.
-#    Opens the browser when interactive, then polls until entitlement is active
-#    (--no-wait skips polling).
-mailery billing countries --json  # show restrictions and obtain both customer declarations first
-mailery subscribe pro --billing-country <declared-billing-ISO-code> --residence-country <declared-residence-ISO-code> --country-policy-version <returned-version> --idempotency-key <stable-purchase-key>
+# 1. Choose pro or scale and retain this explicit key for this purchase.
+#    The returned URL goes directly to the hosted payment page.
+#    In a human interactive terminal, opens/shows the URL, then waits for pro.
+#    JSON or headless use returns the URL immediately without polling.
+#    --no-wait also skips polling in an interactive terminal.
+mailery subscribe pro --idempotency-key 'my-pro-purchase-001'
 
-# 2. get a working, deliverable identity in ONE command:
-#    purchase -> zone -> mail DNS -> verification -> ready-to-send
-mailery billing add-funds 25 --billing-country <declared-billing-ISO-code> --residence-country <declared-residence-ISO-code> --country-policy-version <returned-version> --yes --idempotency-key <stable-key>  # wallet funding is disabled at paid opening
-mailery domains search agent-mail.com --json      # check availability
-mailery domains buy agent-mail.com                # fetch and show the signed quote; no purchase
-mailery domains buy agent-mail.com --yes --max-price-cents <quoted-cents> --currency <quoted-currency> --idempotency-key <suggested-key>
+# 2. Connect a domain you already own and publish the returned DNS records.
+#    Consent flags are required for inbound MX changes.
+mailery domains setup agent-mail.com --address bot --inbound --mx-migration-consent --json
+mailery domains verify <id>
+mailery domains enable-outbound <id>
+# Enable receiving once its DNS is ready:
+mailery domains enable-inbound <id>
 
-# 3. a mailbox on that domain, then send (--from an address, or --mailbox <id>)
+# 3. --address above only plans the address; create the mailbox, then send.
 mailery mailboxes create bot@agent-mail.com --json
 mailery send --from bot@agent-mail.com --to human@example.com --subject "hi" --text "sent by an agent"
-```
-
-Already own the domain? Connect it instead of buying — nothing is charged,
-and Mailery never touches your DNS unless you pass a consent flag:
-
-```sh
-mailery domains setup agent-mail.com --address bot --inbound --mx-migration-consent --json
-#   -> the DNS records to publish (TXT/CNAME for sending, MX for inbound); publish them at your DNS host
-mailery domains verify <id>                       # re-check until dns/outbound read "ready"
-mailery domains enable-outbound <id>              # then enable-inbound <id> for receiving
-mailery mailboxes create bot@agent-mail.com      # --address only PLANS the address; this creates it
 ```
 
 `domains dns <id>` lists the records and which are verified; `domains disable <id>`
@@ -136,44 +122,36 @@ imposed returns `domain_restricted` instead). Re-running `domains setup` on a
 domain that already sends re-plans it and pauses sending until `verify` and
 `enable-outbound` are run again. Every verb also takes `--json`.
 
-> **Heads-up on the first domain purchase.** `domains buy` starts a paid purchase, so
-> a tenant's FIRST purchase is gated by an anti-fraud cooling-off: it requires a
-> settled (captured) payment on file **and** an account older than
-> `MAILERY_DOMAIN_PURCHASE_MIN_ACCOUNT_AGE_DAYS` (default 7 days). Until both are
-> true the command returns `settled_funds_required` with a hint telling you what
-> to do (complete `subscribe`, then let the account age). This is not the "first
-> 60 seconds" step — it is the deliverable-identity step you reach once the
-> account is established. `domains buy` is otherwise entirely server-side and
-> **resumable**: if it is interrupted, re-run the same command and it continues
-> from where it left off.
->
-> **Domains are paid from a prepaid wallet.** Add funds first
-> New wallet funding is disabled at paid opening (`wallet_funding_disabled`);
-> the exact quoted all-in price is debited before anything is registered. A
-> wallet that cannot cover the quote returns `wallet_insufficient_funds` with
-> the shortfall and registers nothing. Check it with `mailery billing wallet`.
+New wallet funding, domain purchases and renewals remain disabled at paid opening.
+Use `mailery billing wallet` to read an existing balance and `mailery domains status`
+to inspect an existing domain. These restrictions do not block connecting a domain
+you already own without `--buy`.
 
 ## Terms and paid checkout
 
 Read `mailery terms --json` before signup. Pass `--accept-terms <exact-version>` only after the customer explicitly accepts that version. An existing tenant owner can record acceptance with `mailery terms --accept <exact-version>`.
 
-Before a new paid purchase, run `mailery billing countries --json` and show its restrictions to the customer. Ask for both their billing country and their country of residence. Do not infer it from an IP address or nationality. Signup and free use remain available without a country declaration.
+Choose a paid plan or send-credit pack and provide a stable purchase key. The URL goes directly to the hosted payment page. The CLI has no billing-country or residence-country prompts or flags; the payment page collects billing details.
 
 ```sh
-mailery subscribe pro --billing-country US --residence-country US --country-policy-version '<returned-version>' --idempotency-key '<stable-purchase-key>' --no-wait --json
-# New wallet funding is disabled at paid opening. Existing exact replay only:
-mailery billing add-funds 10 --billing-country US --residence-country US --country-policy-version '<returned-version>' --idempotency-key '<stable-topup-key>' --yes --json
+mailery subscribe pro --idempotency-key 'my-pro-purchase-001' --json
+mailery subscribe scale --idempotency-key 'my-scale-purchase-001' --json
+mailery billing buy-credits 1000 --idempotency-key 'my-credit-purchase-001' --json
 ```
 
-Use both of the customer's own country declarations. Retain the same purchase key and every original declaration field, including policy version, after failure or uncertainty. A changed declaration conflicts with that key. To replay an exact purchase made before country declarations, use its original key with `--replay-legacy` and omit the country options. This cannot create a new purchase. `subscribe --resume` only observes entitlement.
+Checkout requires a caller-supplied stable purchase key, 8–200 printable ASCII characters after trimming. Keep that key and the exact plan or credit-pack selection after a timeout or uncertain outcome; the client reuses them on retries. A deliberate separate purchase needs a new key. A fresh JSON or headless subscription command immediately returns the payment URL (`checkout_url`, `waited: false`) and makes no status request. Human interactive use opens/shows that URL and then polls; `--no-wait` skips that polling. Use `mailery subscribe pro --resume` (also supported with `--json`) to poll only, without creating or opening another payment page. It succeeds only when the newest subscription is the requested plan, active or trialing, with a future period end or no period end. Credits and other plans do not establish that subscription. `getBillingStatus()` reads the full account overview.
 
-Review an existing order with `mailery billing order <order-id> --json`. Its `paymentTerms` is pending intent, not acceptance. Continue using the exact returned protocol and version:
+New wallet funding stays disabled (`wallet_funding_disabled`). `billing add-funds` accepts only an amount, explicit confirmation and a stable key for supported existing request replay; it does not collect country declarations.
+
+### Historical order compatibility
+
+For an existing order only, use `mailery billing order <order-id> --json`. Its `paymentTerms` is pending intent, not acceptance. Continue with the exact protocol and version returned for that historical order:
 
 ```sh
-mailery billing confirm-order <order-id> --language en --checkout-protocol stripe-terms-v1 --checkout-terms-version <exact-returned-version> --idempotency-key <stable-confirmation-key> --json
+mailery billing confirm-order <order-id> --language en --checkout-protocol stripe-terms-v1 --checkout-terms-version <exact-returned-version> --idempotency-key 'my-order-confirmation-001' --json
 ```
 
-This opens Stripe. Required Terms acceptance happens on Stripe and applies only when payment succeeds. Historical consent choices are retained only for server-enforced historical replay.
+These commands are not part of new checkout. Any required payment Terms acceptance happens on the hosted payment page and applies only when payment succeeds. `billing countries` remains a passive historical policy read, not a payment prerequisite.
 
 ## Authentication model
 
@@ -229,29 +207,31 @@ changed paid surface retain their existing copy.
 | `signup --email --password --accept-terms <version> [--name] [--invite-code]` | Create an account; returns session token (shown once) |
 | `terms [--accept <version>]` | Read the exact Terms link/version. Explicit acceptance is an active tenant-owner operation. |
 | `login --email --password` / `logout` | Session lifecycle (tokens in env, not stored) |
-| `verify [--resend] [--poll]` | Check email-verification status from the terminal (email link is a one-time browser step). `--poll` waits for that click (default 10 min, max 30; `--email`, `--timeout`, `--interval`) and prints a fresh session token. Then continue with `mailery subscribe pro`. |
+| `verify [--resend] [--poll]` | Check email-verification status from the terminal (email link is a one-time browser step). `--poll` waits for that click (default 10 min, max 30; `--email`, `--timeout`, `--interval`) and prints a fresh session token. Then continue with `mailery subscribe pro --idempotency-key <stable-purchase-key>`. |
 | `whoami` | Current identity, tenant, auth scopes |
 | `account export [--output <path>\|-] [--page-size <n>]` | Write a JSON export of the whole account (profile, mailboxes, labels, domains, key metadata, subscriptions, credits, every message with bodies and attachment metadata) to a file, or to stdout with `-`; session token only, never billing-gated |
 | `account delete --password <pw> --confirm-email <email>` | Permanently delete the account and everything in it (irreversible); refuses unless the typed email matches the session identity, and while a subscription is still active |
 | `keys create --scopes <csv> [--name]` | Mint an API key (shown once; store securely) |
 | `keys list` / `keys revoke <id>` / `keys revoke --all` | Manage keys (revoke `--all` = break-glass) |
-| `subscribe <plan> --billing-country <code> --residence-country <code> --country-policy-version <version> [--no-wait]` | Mailery order approval before payment, then poll entitlement |
-| `billing order <order-id>` | Review the exact order and pending payment-page Terms intent |
-| `billing confirm-order <order-id> --language <en\|ro> --checkout-protocol stripe-terms-v1 --checkout-terms-version <version> --idempotency-key <key>` | Continue to Stripe without recording Terms acceptance |
-| `billing countries` | Current paid-checkout restrictions and policy version |
+| `subscribe <pro\|scale> --idempotency-key <key> [--no-wait] [--json]` | Return the hosted payment URL immediately for JSON/headless use; human interactive use opens/shows it and polls the selected subscription unless `--no-wait` |
+| `subscribe <pro\|scale> --resume [--json]` | Poll only for the selected newest active/trialing subscription with an unexpired or absent period end; never creates checkout |
+| `billing buy-credits <credits> --idempotency-key <key>` | Open the hosted payment page for a send-credit pack |
+| `billing order <order-id>` | Review an existing historical order and pending payment-page Terms intent |
+| `billing confirm-order <order-id> --language <en\|ro> --checkout-protocol stripe-terms-v1 --checkout-terms-version <version> --idempotency-key <key>` | Continue a historical order to the hosted payment page without recording Terms acceptance |
+| `billing countries` | Passive historical country-policy metadata; not required for new checkout |
 | `billing status` / `usage` | Credit balance, inbound allowance/count/status/reset, prepaid wallet, plans, subscriptions, ledger |
 | `billing wallet [--limit <n>]` | Prepaid wallet balance and recent wallet transactions (domains are charged to it) |
 | `billing add-funds <dollars> --yes --idempotency-key <key>` | New wallet funding disabled at paid opening. Existing exact request replay only |
 | `domains search <q>` | Domain availability |
-| `domains buy <domain> [--yes --max-price-cents <cents> --currency <code>] --idempotency-key <key>` | Show a binding quote and suggested stable key first; purchase only with price- and currency-bound consent |
+| `domains buy <domain> [--yes --max-price-cents <cents> --currency <code>] --idempotency-key <key>` | New domain purchases disabled at paid opening; supported exact request replay only |
 | `domains list` / `domains status <domain>` | Inspect domains |
 | `domains add <domain> [--mailbox-id <id> --catch-all]` | Register a domain you already own as a lifecycle record; publishes nothing, changes no DNS |
-| `domains setup <domain> [--address <local-part> --inbound --mx-migration-consent --dns-delegation-consent]` | Connect a domain you own and get the DNS records to publish. The MX record and nameservers change only with the explicit consent flags; `--address` only plans the mailbox address (create it with `mailboxes create`); `--buy` purchases it first under the same quote/confirm consent as `domains buy` |
+| `domains setup <domain> [--address <local-part> --inbound --mx-migration-consent --dns-delegation-consent]` | Connect a domain you own and get the DNS records to publish. The MX record and nameservers change only with the explicit consent flags; `--address` only plans the mailbox address (create it with `mailboxes create`); `--buy` is disabled for new sales at paid opening |
 | `domains dns <id>` | The DNS records Mailery needs for the domain and whether each one is verified yet |
 | `domains verify <id>` | Re-check DNS and the mail identity after publishing records; refreshes readiness and prints the next step |
 | `domains enable-inbound <id>` / `domains enable-outbound <id>` | Turn on receiving (provisions Mailery's inbound routing; the MX must be published) or sending once that axis is ready |
 | `domains disable <id> [--reason <text>]` | Pause inbound and outbound and withdraw inbound routing; the enable verbs lift the pause (a restriction Mailery imposed returns `domain_restricted`) |
-| `domains renew <id> --yes --idempotency-key <key> [--auto-renew on\|off]` | Renew a Mailery-purchased domain, charged to the prepaid wallet |
+| `domains renew <id> --yes --idempotency-key <key> [--auto-renew on\|off]` | New domain renewals disabled at paid opening; supported exact request replay only |
 | `domains auto-renew <id> on\|off` | Auto-renew opt-in; renews only when the wallet covers the quote, otherwise notifies. Charges nothing |
 | `mailboxes create <addr> [--provider]` / `mailboxes list` | Manage mailboxes |
 | `send (--from <addr> \| --mailbox <id>) --to <csv> [--subject --text --html …]` | Send hosted mail (`--from` resolves an address to your mailbox; body via flags or stdin) |
@@ -290,9 +270,13 @@ Register it with any MCP client:
   "env": { "MAILERY_API_KEY": "ml_…" } } } }
 ```
 
-Tools (31): `get_checkout_order`, `confirm_checkout_order`, `get_terms`, `accept_terms`, `signup`, `send_email`, `send_email_batch`, `get_message_events`, `list_inbox`, `read_message`, `search_domains`, `get_domain_status`, `buy_domain`, `create_mailbox`, `list_mailboxes`, `update_message`, `list_changes`, `generate_digest`, `list_digests`, `get_billing_status`, `list_withdrawal_purchases`, `identify_purchase_withdrawal`, `confirm_purchase_withdrawal`, `get_purchase_withdrawal`, `get_checkout_country_policy`, `add_wallet_funds`, `create_webhook`, `list_webhooks`, `list_suppressions`, `test_webhook`, `submit_feedback`.
+For checkout, supply `MAILERY_SESSION_TOKEN` from signup or login through the MCP process environment. An API key alone cannot open a payment page.
 
-Checkout retries retain the original purchase intent. Supply and persist an explicit `idempotencyKey` in SDK `createCheckout({...})`, or `--idempotency-key` on CLI `subscribe`, for a deliberate purchase. Never change it on timeout or an uncertain outcome. New purchases require all country declaration fields. Omitting those fields can only replay an exact pre-country claim with its original key (including its historical no-header key); it cannot create a new claim. A deliberate identical repeat purchase needs an explicit fresh key. Use `mailery subscribe pro --resume` or `getBillingStatus()` to observe entitlement without opening Checkout.
+Tools (32): `create_checkout`, `get_checkout_order`, `confirm_checkout_order`, `get_terms`, `accept_terms`, `signup`, `send_email`, `send_email_batch`, `get_message_events`, `list_inbox`, `read_message`, `search_domains`, `get_domain_status`, `buy_domain`, `create_mailbox`, `list_mailboxes`, `update_message`, `list_changes`, `generate_digest`, `list_digests`, `get_billing_status`, `list_withdrawal_purchases`, `identify_purchase_withdrawal`, `confirm_purchase_withdrawal`, `get_purchase_withdrawal`, `get_checkout_country_policy`, `add_wallet_funds`, `create_webhook`, `list_webhooks`, `list_suppressions`, `test_webhook`, `submit_feedback`.
+
+Use `create_checkout` with `{ "kind": "subscription", "plan": "pro", "idempotencyKey": "my-pro-purchase-001" }` or `{ "kind": "credit_pack", "credits": 1000, "idempotencyKey": "my-credit-purchase-001" }`. It requires a user session and returns the hosted payment URL. Supply exactly one selection: `plan` for a subscription, `credits` for a credit pack. No country declaration or order-confirmation tool is required for a new purchase.
+
+Checkout requires a caller-supplied stable purchase key, 8–200 printable ASCII characters after trimming. Keep that key and the exact plan or credit-pack selection after a timeout or uncertain outcome; the client reuses them on retries. A deliberate separate purchase needs a new key. A fresh JSON or headless subscription command immediately returns the payment URL (`checkout_url`, `waited: false`) and makes no status request. Human interactive use opens/shows that URL and then polls; `--no-wait` skips that polling. Use `mailery subscribe pro --resume` (also supported with `--json`) to poll only, without creating or opening another payment page. It succeeds only when the newest subscription is the requested plan, active or trialing, with a future period end or no period end. Credits and other plans do not establish that subscription. `getBillingStatus()` reads the full account overview.
 
 
 ## License

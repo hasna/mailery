@@ -24,7 +24,7 @@ describe("protocol", () => {
     expect(res).toBeNull();
   });
 
-  test("tools/list returns exactly the thirty-one documented tools", async () => {
+  test("tools/list returns exactly the thirty-two documented tools", async () => {
     const res = await handleMcpMessage({ jsonrpc: "2.0", id: 2, method: "tools/list" }, client(() => ({})));
     const names = (res!.result as { tools: Array<{ name: string }> }).tools.map((t) => t.name).sort();
     expect(names).toEqual([
@@ -36,6 +36,7 @@ describe("protocol", () => {
       "get_terms",
       "add_wallet_funds",
       "buy_domain",
+      "create_checkout",
       "create_mailbox",
       "create_webhook",
       "generate_digest",
@@ -61,7 +62,7 @@ describe("protocol", () => {
       "update_message",
     ].sort());
     // Manifest and dispatcher agree.
-    expect(MCP_TOOLS).toHaveLength(31);
+    expect(MCP_TOOLS).toHaveLength(32);
   });
 
   test("every pure-read tool carries readOnlyHint; flag updates are marked non-destructive", () => {
@@ -97,6 +98,91 @@ describe("protocol", () => {
 });
 
 describe("tools/call → SDK", () => {
+  test("checkout advertises explicit selections and exposes no country declarations", () => {
+    const checkout = MCP_TOOLS.find(tool => tool.name === "create_checkout")!;
+    expect(checkout.inputSchema.required).toEqual(["kind", "idempotencyKey"]);
+    expect(checkout.inputSchema.additionalProperties).toBe(false);
+    // Keep the model-facing schema flat: conditional selections are checked by
+    // the dispatcher because provider tool-schema support differs from MCP.
+    for (const keyword of ["oneOf", "anyOf", "allOf", "not", "if", "then", "else"]) expect(checkout.inputSchema[keyword]).toBeUndefined();
+    expect(checkout.annotations?.idempotentHint).toBe(true);
+    for (const name of ["create_checkout", "add_wallet_funds"]) {
+      const schema = MCP_TOOLS.find(tool => tool.name === name)!.inputSchema;
+      expect(Object.keys(schema.properties as object)).not.toContain("billingCountry");
+      expect(Object.keys(schema.properties as object)).not.toContain("residenceCountry");
+      expect(Object.keys(schema.properties as object)).not.toContain("countryPolicyVersion");
+    }
+    const policy = MCP_TOOLS.find(tool => tool.name === "get_checkout_country_policy")!;
+    expect(policy.description).not.toContain("Obtain");
+  });
+
+  test("create_checkout sends one direct subscription or credit-pack request with a session and stable key", async () => {
+    for (const selection of [{ kind: "subscription", plan: "pro" }, { kind: "subscription", plan: "scale" }, { kind: "credit_pack", credits: 5000 }]) {
+      const calls: FetchCall[] = [];
+      const c = new MaileryClient({ baseUrl: "http://mailery.test", sessionToken: "test-session", apiKey: "test-api-key", fetch: routeFetch(() => ({ body: { url: "https://checkout.example.test/purchase" } }), calls), retries: 0 });
+      const args = { ...selection, idempotencyKey: "  purchase-stable-key  " };
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const res = await callTool("create_checkout", args, c);
+        expect(res.isError).toBeUndefined();
+        expect(JSON.parse(res.content[0]!.text)).toEqual({ url: "https://checkout.example.test/purchase" });
+      }
+      expect(calls).toHaveLength(2);
+      for (const call of calls) {
+        expect(call.path).toBe("/api/v1/billing/checkout");
+        expect(call.method).toBe("POST");
+        expect(call.auth).toBe("Bearer test-session");
+        expect(call.headers["idempotency-key"]).toBe("purchase-stable-key");
+        expect(call.body).toEqual({ ...selection, checkoutProtocol: "stripe-direct-v1" });
+      }
+    }
+  });
+
+  test("create_checkout refuses missing sessions and invalid or conflicting arguments without a request", async () => {
+    const calls: FetchCall[] = [];
+    const c = new MaileryClient({ baseUrl: "http://mailery.test", sessionToken: "test-session", fetch: routeFetch(() => ({}), calls), retries: 0 });
+    const base = { kind: "subscription", plan: "pro", idempotencyKey: "purchase-stable-key" };
+    const invalid = [
+      {}, { ...base, kind: undefined }, { ...base, plan: undefined }, { ...base, plan: "free" },
+      { ...base, credits: 5000 }, { ...base, kind: "credit_pack" },
+      { kind: "credit_pack", credits: 0, idempotencyKey: base.idempotencyKey },
+      ...[1.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1].map(credits => ({ kind: "credit_pack", credits, idempotencyKey: base.idempotencyKey })),
+      { kind: "credit_pack", credits: "5000", idempotencyKey: base.idempotencyKey },
+      ...[undefined, 12, "       ", " short ", "x".repeat(201), "abcd\nefgh", "abcd\tefgh", "purchase-é-key"].map(idempotencyKey => ({ ...base, idempotencyKey })),
+      ...["billingCountry", "residenceCountry", "countryPolicyVersion", "checkoutProtocol", "acceptedTerms", "confirm"].map(key => ({ ...base, [key]: "unexpected" })),
+    ];
+    for (const args of invalid) expect((await callTool("create_checkout", args, c)).isError).toBe(true);
+    expect((await callTool("create_checkout", base, client(() => ({}), calls))).isError).toBe(true);
+    expect(calls).toHaveLength(0);
+  });
+
+  test("create_checkout accepts trimmed idempotency key boundaries", async () => {
+    const calls: FetchCall[] = [];
+    const c = new MaileryClient({ baseUrl: "http://mailery.test", sessionToken: "test-session", fetch: routeFetch(() => ({ body: { url: "https://checkout.example.test/purchase" } }), calls), retries: 0 });
+    for (const length of [8, 200]) {
+      expect((await callTool("create_checkout", { kind: "subscription", plan: "pro", idempotencyKey: ` ${"x".repeat(length)} ` }, c)).isError).toBeUndefined();
+      expect(calls.at(-1)!.headers["idempotency-key"]).toBe("x".repeat(length));
+    }
+  });
+
+  test("wallet funding forwards only amount and stable key and refuses legacy arguments", async () => {
+    const calls: FetchCall[] = [];
+    const c = new MaileryClient({ baseUrl: "http://mailery.test", sessionToken: "test-session", fetch: routeFetch(() => ({ status: 409, body: { error: { code: "wallet_funding_disabled", message: "Unavailable" } } }), calls), retries: 0 });
+    const base = { amountCents: 1000, idempotencyKey: " wallet-stable-key " };
+    for (const key of ["billingCountry", "residenceCountry", "countryPolicyVersion", "acceptedTerms", "checkoutProtocol"]) {
+      expect((await callTool("add_wallet_funds", { ...base, [key]: "unexpected" }, c)).isError).toBe(true);
+    }
+    for (const idempotencyKey of [undefined, 12, " short ", "x".repeat(201), "abcd\nefgh", "purchase-é-key"]) {
+      expect((await callTool("add_wallet_funds", { ...base, idempotencyKey }, c)).isError).toBe(true);
+    }
+    expect(calls).toHaveLength(0);
+    const result = await callTool("add_wallet_funds", base, c);
+    expect(result.isError).toBe(true);
+    expect(JSON.parse(result.content[0]!.text).code).toBe("wallet_funding_disabled");
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.headers["idempotency-key"]).toBe("wallet-stable-key");
+    expect(calls[0]!.body).toEqual({ amountCents: 1000 });
+  });
+
   test("search_domains returns availability without price components", async () => {
     const res = await handleMcpMessage(
       { jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "search_domains", arguments: { domain: "x.com" } } },

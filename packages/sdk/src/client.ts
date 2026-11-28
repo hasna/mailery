@@ -194,6 +194,29 @@ function declarationHeader(value: unknown): string {
   return typeof value === "string" && !/[^\x20-\x7e]/.test(value) && value.trim() === value ? value : "";
 }
 
+/** Reject old payment payloads rather than silently creating a different purchase. */
+function paymentInput(input: unknown, allowed: string[]): Record<string, unknown> {
+  if (!input || typeof input !== "object" || Array.isArray(input)) {
+    throw new MaileryError("An explicit purchase object and caller-supplied idempotency key are required.", { code: "invalid_checkout_input" });
+  }
+  const record = input as Record<string, unknown>;
+  for (const field of ["billingCountry", "residenceCountry", "countryPolicyVersion"]) {
+    if (field in record) throw new MaileryError("Payment country declarations are not accepted; the hosted payment page collects billing details.", { code: "checkout_country_declaration_not_supported" });
+  }
+  if (Object.keys(record).some(field => !allowed.includes(field))) {
+    throw new MaileryError("Unsupported payment fields; supply only the purchase selection and idempotency key.", { code: "invalid_checkout_input" });
+  }
+  return record;
+}
+
+function paymentIdempotencyKey(value: unknown): string {
+  const key = typeof value === "string" ? value.trim() : "";
+  if (key.length < 8 || key.length > 200 || /[^\x20-\x7e]/.test(key)) {
+    throw new MaileryError("A caller-supplied idempotency key of 8 to 200 printable characters is required.", { code: "invalid_idempotency_key" });
+  }
+  return key;
+}
+
 export class MaileryClient {
   readonly baseUrl: string;
   private readonly clientDeclaration: { name: string; version: string } | null;
@@ -519,26 +542,30 @@ export class MaileryClient {
 
   // ─── Billing ───────────────────────────────────────────────────────────────
 
-  /** First checkout step: present this list before collecting the country declaration or payment. */
+  /** Passive compatibility read for historical country policy; direct checkout needs no declarations. */
   getCheckoutCountryPolicy(): Promise<CheckoutCountryPolicy> {
     return this.request(ENDPOINTS.getCheckoutCountryPolicy, { auth: "none" });
   }
 
   /**
-   * Prepare a Mailery order approval URL after presenting getCheckoutCountryPolicy(). Current
-   * new purchases require billingCountry, residenceCountry and countryPolicyVersion.
-   * Omitting all declaration fields can replay only an exact pre-country
-   * purchase under its original key (including the historical no-header key).
-   * An absent claim fails admission before any insert or provider call.
-   * Retain the same purchase key on retry or uncertainty. A changed country or
-   * policy conflicts with that key rather than creating another payable session.
+   * Open the hosted payment page directly for an explicit paid plan or credit pack.
+   * Keep the caller-supplied key and purchase selection unchanged on every retry.
+   * Legacy string/default calls and country declarations fail locally; historical
+   * orders remain available through getCheckoutOrder/confirmCheckoutOrder.
    */
-  async createCheckout(planOrInput: string | CreateCheckoutInput = "pro"): Promise<string> {
-    const input: CreateCheckoutInput = typeof planOrInput === "string"
-      ? { kind: "subscription", plan: planOrInput }
-      : { kind: planOrInput.kind ?? "subscription", plan: planOrInput.plan, credits: planOrInput.credits, billingCountry: planOrInput.billingCountry, residenceCountry: planOrInput.residenceCountry, countryPolicyVersion: planOrInput.countryPolicyVersion };
-    const idempotencyKey = typeof planOrInput === "string" ? undefined : planOrInput.idempotencyKey;
-    const result = await this.request<{ url: string }>(ENDPOINTS.createCheckout, { auth: "session", body: [input.billingCountry,input.residenceCountry,input.countryPolicyVersion].some(value=>value!==undefined) ? { ...input, checkoutProtocol: "stripe-terms-v1" } : input, idempotencyKey });
+  async createCheckout(input: CreateCheckoutInput): Promise<string> {
+    const record = paymentInput(input, ["kind", "plan", "credits", "idempotencyKey"]);
+    const idempotencyKey = paymentIdempotencyKey(record.idempotencyKey);
+    let body: { kind: "subscription"; plan: "pro" | "scale"; checkoutProtocol: "stripe-direct-v1" }
+      | { kind: "credit_pack"; credits: number; checkoutProtocol: "stripe-direct-v1" };
+    if (record.kind === "subscription" && (record.plan === "pro" || record.plan === "scale") && !("credits" in record)) {
+      body = { kind: "subscription", plan: record.plan, checkoutProtocol: "stripe-direct-v1" };
+    } else if (record.kind === "credit_pack" && typeof record.credits === "number" && Number.isSafeInteger(record.credits) && record.credits > 0 && !("plan" in record)) {
+      body = { kind: "credit_pack", credits: record.credits, checkoutProtocol: "stripe-direct-v1" };
+    } else {
+      throw new MaileryError("Choose a pro or scale subscription, or a positive integer credit-pack size.", { code: "invalid_checkout_input" });
+    }
+    const result = await this.request<{ url: string }>(ENDPOINTS.createCheckout, { auth: "session", body, idempotencyKey });
     return result.url;
   }
 
@@ -594,17 +621,18 @@ export class MaileryClient {
   }
 
   /**
-   * Open a Stripe Checkout session that adds funds to the prepaid wallet.
-   * `amountCents` must be at least 1000 ($10.00). `idempotencyKey` is REQUIRED
-   * and must be stable across YOUR retries so a retry replays the same session
-   * instead of opening a second payable one. Retain every original declaration
-   * field, including countryPolicyVersion. Omit all declaration fields only
-   * to replay an exact pre-country claim; that cannot create a new claim.
-   * New funding is disabled at paid opening (409 wallet_funding_disabled); exact-key replay is retained.
+   * Request a wallet top-up with an explicit amount and caller-stable key.
+   * New funding may be disabled by the service (wallet_funding_disabled).
+   * Keep the original amount and key on uncertainty; country declarations are
+   * never collected or transmitted by this operation.
    */
-  topUpWallet(input: WalletTopupInput): Promise<WalletTopupResult> {
-    const { idempotencyKey, ...body } = input;
-    return this.request(ENDPOINTS.topUpWallet, { auth: "session", body, idempotencyKey });
+  async topUpWallet(input: WalletTopupInput): Promise<WalletTopupResult> {
+    const record = paymentInput(input, ["amountCents", "idempotencyKey"]);
+    const idempotencyKey = paymentIdempotencyKey(record.idempotencyKey);
+    if (typeof record.amountCents !== "number" || !Number.isSafeInteger(record.amountCents) || record.amountCents < 1000 || record.amountCents > 100000) {
+      throw new MaileryError("Wallet amountCents must be an integer from 1000 to 100000.", { code: "invalid_wallet_amount" });
+    }
+    return this.request(ENDPOINTS.topUpWallet, { auth: "session", body: { amountCents: record.amountCents }, idempotencyKey });
   }
 
   /**

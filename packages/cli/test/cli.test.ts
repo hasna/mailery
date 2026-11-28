@@ -4,13 +4,10 @@
 
 import { describe, expect, test } from "bun:test";
 import { runCli } from "../src/program.js";
-import { checkoutCountryCopy } from "../src/checkout-country-copy.js";
 import { argv, makeHarness, parseJsonOut, type Harness } from "./support.js";
 
 function harness(...args: Parameters<typeof makeHarness>): Harness {
-  const options = args[0] ?? {};
-  const route = options.route;
-  return makeHarness({ ...options, route: route ? (call) => call.path === "/api/v1/billing/countries" ? { body: { version: "2026-10-23.1", restricted_countries: ["RO", "GB", "IM"], declaration_bases: ["billing", "residence"], disclosure_path: "/checkout", pricing_path: "/#pricing" } } : route(call) : undefined });
+  return makeHarness(...args);
 }
 
 const SESSION = "sess_owner_1";
@@ -151,7 +148,7 @@ describe("error mapping + exit codes", () => {
     const env = parseJsonOut(h.out());
     expect(env.ok).toBe(false);
     expect(env.error!.code).toBe("billing_required");
-    expect(env.error!.hint).toContain("subscribe");
+    expect(env.error!.hint).toContain("mailery subscribe pro --idempotency-key <your-stable-purchase-key>");
   });
 
   test("unknown command exits 2 (usage error)", async () => {
@@ -272,6 +269,7 @@ describe("credential storage hardening", () => {
     // Output contains the token and env export instruction
     expect(h.out()).toContain(SESSION);
     expect(h.out()).toContain("MAILERY_SESSION_TOKEN");
+    expect(h.out()).toContain("mailery subscribe pro --idempotency-key <your-stable-purchase-key>");
   });
 
   test("signup JSON mode includes token in data envelope", async () => {
@@ -492,7 +490,7 @@ describe("subscribe", () => {
       env: { MAILERY_SESSION_TOKEN: SESSION },
       route: (c) => c.path === "/api/v1/billing/checkout" ? { body: { url: "https://stripe.test/c/123" } } : { body: {} },
     });
-    await runCli(argv("subscribe", "pro", "--billing-country", "US", "--residence-country", "US", "--country-policy-version", "2026-10-23.1", "--no-wait", "--json"), h.deps);
+    await runCli(argv("subscribe", "pro", "--idempotency-key", "stable-purchase-key", "--no-wait", "--json"), h.deps);
     const env = parseJsonOut(h.out());
     expect((env.data as { checkout_url: string; waited: boolean }).checkout_url).toBe("https://stripe.test/c/123");
     expect((env.data as { waited: boolean }).waited).toBe(false);
@@ -500,25 +498,29 @@ describe("subscribe", () => {
     expect(h.calls.some((c) => c.path === "/api/v1/billing/overview")).toBe(false);
   });
 
-  test("polls billing until entitled, then reports active", async () => {
+  test("interactive human checkout shows the URL before polling the selected subscription", async () => {
     let polls = 0;
     const h = harness({
+      interactive: true,
       env: { MAILERY_SESSION_TOKEN: SESSION },
       route: (c) => {
         if (c.path === "/api/v1/billing/checkout") return { body: { url: "https://stripe.test/c/1" } };
         if (c.path === "/api/v1/billing/overview") {
+          expect(h.err()).toContain("https://stripe.test/c/1");
           polls += 1;
-          return polls >= 2
-            ? { body: { balance: 0, plans: {}, credit_packs: {}, subscriptions: [{ status: "active", plan: "starter" }], ledger: [] } }
-            : { body: { balance: 0, plans: {}, credit_packs: {}, subscriptions: [], ledger: [] } };
+          return { body: { balance: 0, subscriptions: polls >= 2 ? [{ status: "active", plan: "pro" }] : [] } };
         }
         return { body: {} };
       },
     });
-    await runCli(argv("subscribe", "pro", "--billing-country", "US", "--residence-country", "US", "--country-policy-version", "2026-10-23.1", "--json"), h.deps);
-    const env = parseJsonOut(h.out());
-    expect((env.data as { entitled: boolean }).entitled).toBe(true);
+    const opened: string[] = [];
+    h.deps.openBrowser = url => { opened.push(url); };
+    await runCli(argv("subscribe", "pro", "--idempotency-key", "stable-purchase-key"), h.deps);
+    expect(h.exitCode()).toBe(0);
+    expect(h.out()).toContain("pro subscription active");
     expect(polls).toBe(2);
+    expect(opened).toEqual(["https://stripe.test/c/1"]);
+    expect(h.calls.filter(call => call.method === "POST")).toHaveLength(1);
   });
 });
 
@@ -529,124 +531,69 @@ describe("Checkout retry and resume", () => {
         env: { MAILERY_SESSION_TOKEN: SESSION },
         route: () => ({ body: { url: "https://stripe.test/original" } }),
       });
-      await runCli(argv("subscribe", "pro", "--billing-country", "US", "--residence-country", "US", "--country-policy-version", "2026-10-23.1", "--idempotency-key", "stable-cli-purchase", "--no-wait", "--json"), h.deps);
+      await runCli(argv("subscribe", "pro", "--idempotency-key", "stable-cli-purchase", "--no-wait", "--json"), h.deps);
       const creation = h.calls.find((c) => c.path === "/api/v1/billing/checkout")!;
       expect(creation.headers["idempotency-key"]).toBe("stable-cli-purchase");
-      expect(creation.body).toEqual({ kind: "subscription", plan: "pro", billingCountry: "US", residenceCountry: "US", countryPolicyVersion: "2026-10-23.1", checkoutProtocol: "stripe-terms-v1" });
-      expect(h.calls).toHaveLength(2);
-      expect(h.calls[0]!.path).toBe("/api/v1/billing/countries");
-      expect(h.err()).toContain("RO, GB, IM");
+      expect(creation.body).toEqual({ kind: "subscription", plan: "pro", checkoutProtocol: "stripe-direct-v1" });
+      expect(h.calls).toHaveLength(1);
+      expect(h.err()).toBe("");
     }
   });
 
-  test("--resume polls entitlement without any Checkout creation", async () => {
+  test("--resume polls the selected subscription without any Checkout creation", async () => {
     const h = harness({
       env: { MAILERY_SESSION_TOKEN: SESSION },
       route: (c) => c.path === "/api/v1/billing/overview"
-        ? { body: { balance: 1000, plans: {}, credit_packs: {}, subscriptions: [], ledger: [] } }
+        ? { body: { balance: 1000, subscriptions: [{ plan: "pro", status: "active" }] } }
         : { status: 500, body: { error: { code: "unexpected", message: "unexpected mutation" } } },
     });
-    await runCli(argv("subscribe", "pro", "--billing-country", "US", "--residence-country", "US", "--country-policy-version", "2026-10-23.1", "--resume", "--json"), h.deps);
+    await runCli(argv("subscribe", "pro", "--resume", "--json"), h.deps);
     expect(h.calls.map((c) => [c.method, c.path])).toEqual([["GET", "/api/v1/billing/overview"]]);
-    expect(parseJsonOut(h.out()).data).toMatchObject({ entitled: true, waited: true });
+    expect(parseJsonOut(h.out()).data).toMatchObject({ plan: "pro", entitled: true, subscription_active: true, waited: true });
   });
 
-  test("credit-only resume reports entitlement without claiming an active subscription", async () => {
+  test("credit-only resume times out without claiming the requested subscription active", async () => {
     const h = harness({
       env: { MAILERY_SESSION_TOKEN: SESSION },
-      route: (c) => c.path === "/api/v1/billing/overview"
-        ? { body: { balance: 1000, plans: {}, credit_packs: {}, subscriptions: [], ledger: [] } }
-        : { status: 500, body: { error: { code: "unexpected", message: "unexpected mutation" } } },
+      route: () => ({ body: { balance: 1000, subscriptions: [] } }),
     });
     let browserOpens = 0;
     h.deps.interactive = true;
     h.deps.openBrowser = () => { browserOpens += 1; };
-    await runCli(argv("subscribe", "pro", "--resume"), h.deps);
-    expect(h.exitCode()).toBe(0);
+    await runCli(argv("subscribe", "pro", "--resume", "--timeout", "1", "--interval", "3"), h.deps);
+    expect(h.exitCode()).toBe(1);
     expect(h.calls.map((c) => [c.method, c.path])).toEqual([["GET", "/api/v1/billing/overview"]]);
     expect(h.calls[0]!.auth).toBe(`Bearer ${SESSION}`);
     expect(browserOpens).toBe(0);
-    expect(h.out()).toContain("Entitlement active. Balance: 1,000.");
-    expect(h.out()).not.toContain("Subscription active");
+    expect(h.out()).toBe("");
+    expect(h.err()).toContain("pro subscription not active within 1s");
   });
 
   test("poll timeout directs the caller to resume-only observation", async () => {
-    const h = harness({
-      env: { MAILERY_SESSION_TOKEN: SESSION },
-      route: (c) => c.path === "/api/v1/billing/checkout"
-        ? { body: { url: "https://stripe.test/original" } }
-        : { body: { balance: 0, plans: {}, credit_packs: {}, subscriptions: [], ledger: [] } },
-    });
-    await runCli(argv("subscribe", "pro", "--billing-country", "US", "--residence-country", "US", "--country-policy-version", "2026-10-23.1", "--timeout", "1", "--interval", "3", "--json"), h.deps);
+    const h = harness({ env: { MAILERY_SESSION_TOKEN: SESSION }, route: () => ({ body: { balance: 0, subscriptions: [] } }) });
+    await runCli(argv("subscribe", "pro", "--resume", "--timeout", "1", "--interval", "3", "--json"), h.deps);
     expect(parseJsonOut(h.out()).error).toMatchObject({ code: "entitlement_timeout" });
     expect(parseJsonOut(h.out()).error!.hint).toContain("--resume");
-    expect(h.calls.filter((c) => c.method === "POST")).toHaveLength(1);
+    expect(h.calls.filter((c) => c.method === "POST")).toHaveLength(0);
   });
 
   test("--resume refuses creation options without provider I/O", async () => {
     const h = harness({ env: { MAILERY_SESSION_TOKEN: SESSION }, route: () => ({}) });
-    await runCli(argv("subscribe", "pro", "--billing-country", "US", "--residence-country", "US", "--country-policy-version", "2026-10-23.1", "--resume", "--idempotency-key", "unused-purchase-key", "--json"), h.deps);
+    await runCli(argv("subscribe", "pro", "--resume", "--idempotency-key", "unused-purchase-key", "--json"), h.deps);
     expect(h.calls).toHaveLength(0);
     expect(parseJsonOut(h.out()).error!.code).toBe("cli_usage_error");
   });
 });
 
 
-test("subscribe presents the current restrictions and refuses omission before any POST", async () => {
-  const h = harness({ env: { MAILERY_SESSION_TOKEN: SESSION }, route: () => ({ body: {} }) });
-  await runCli(argv("subscribe", "pro", "--no-wait", "--json"), h.deps);
-  expect(parseJsonOut(h.out()).error!.code).toBe("checkout_country_required");
-  expect(h.err()).toContain("RO, GB, IM");
-  expect(h.calls.map((call) => call.method)).toEqual(["GET"]);
-});
-
-
-test("country disclosure follows the selected CLI language without changing the declaration", async () => {
-  const h = harness({ env: { MAILERY_SESSION_TOKEN: SESSION, MAILERY_LANGUAGE: "ro" }, route: () => ({ body: { url: "http://127.0.0.1:55586/checkout" } }) });
-  await runCli(argv("subscribe", "pro", "--billing-country", "US", "--residence-country", "US", "--country-policy-version", "2026-10-23.1", "--no-wait", "--json"), h.deps);
-  expect(h.err()).toContain("Plata nu este disponibilă în:");
-  expect(h.calls.find((call) => call.method === "POST")?.body).toMatchObject({ billingCountry: "US", residenceCountry: "US", countryPolicyVersion: "2026-10-23.1" });
-});
-
-
-for (const command of [["subscribe", "pro", "--no-wait"], ["billing", "add-funds", "25", "--yes", "--idempotency-key", "explicit-basis-topup"]]) {
-  test(`${command[0]} requires both country declarations before a paid POST`, async () => {
-    for (const missingCountryArgs of [["--billing-country", "US"], ["--residence-country", "US"]]) {
-      const h = harness({ env: { MAILERY_SESSION_TOKEN: SESSION }, route: () => ({ body: {} }) });
-      await runCli(argv(...command, ...missingCountryArgs, "--json"), h.deps);
-      expect(parseJsonOut(h.out()).error!.code).toBe("checkout_country_required");
-      expect(h.exitCode()).not.toBe(0);
-      expect(h.calls.map((call) => call.method)).toEqual(["GET"]);
-      expect(h.err()).toContain("RO, GB, IM");
-    }
-  });
-
-  test(`${command[0]} forwards independently chosen residence countries`, async () => {
-    for (const residenceCountry of ["US", "CA"]) {
-      const h = harness({ env: { MAILERY_SESSION_TOKEN: SESSION }, route: () => ({ body: { url: "http://127.0.0.1:1/synthetic-checkout" } }) });
-      await runCli(argv(...command, "--billing-country", "US", "--residence-country", residenceCountry, "--country-policy-version", "2026-10-23.1", "--json"), h.deps);
-      expect(h.exitCode()).toBe(0);
-      expect(h.calls.filter((call) => call.method === "POST")).toHaveLength(1);
-      expect(h.calls.find((call) => call.method === "POST")!.body).toMatchObject({ billingCountry: "US", residenceCountry: residenceCountry, countryPolicyVersion: "2026-10-23.1" });
-    }
-  });
-}
-
-
-for (const lang of ["en", "ro"] as const) {
-  test(`the ${lang} explicit subscription handoff returns its URL in JSON mode before entitlement`, async () => {
-    const command = ["pro", "--billing-country", "US", "--residence-country", "US", "--country-policy-version", "2026-10-23.1", "--idempotency-key", "copied-stable-purchase-key", "--no-wait"];
-    const h = harness({
-      env: { MAILERY_SESSION_TOKEN: SESSION, MAILERY_JSON: "1", MAILERY_LANGUAGE: lang },
-      route: (call) => call.path === "/api/v1/billing/checkout"
-        ? { body: { url: "http://127.0.0.1:1/synthetic-checkout" } }
-        : { body: { balance: 0, plans: {}, credit_packs: {}, subscriptions: [], ledger: [] } },
-    });
-    await runCli(argv("subscribe", ...command, "--timeout", "1"), h.deps);
+for (const language of ["en", "ro"]) {
+  test(`${language}: direct checkout returns a URL without a policy or Terms preflight`, async () => {
+    const h = harness({ env: { MAILERY_SESSION_TOKEN: SESSION, MAILERY_LANGUAGE: language }, route: () => ({ body: { url: "https://stripe.test/direct" } }) });
+    await runCli(argv("subscribe", "scale", "--idempotency-key", "stable-subscription-key", "--no-wait", "--json"), h.deps);
     expect(h.exitCode()).toBe(0);
-    expect(h.err()).toContain(checkoutCountryCopy({ MAILERY_LANGUAGE: lang }).restrictions);
-    expect(parseJsonOut(h.out()).data).toMatchObject({ checkout_url: "http://127.0.0.1:1/synthetic-checkout", waited: false });
-    expect(h.calls.map((call) => call.path)).toEqual(["/api/v1/billing/countries", "/api/v1/billing/checkout"]);
-    expect(h.calls[1]!.headers["idempotency-key"]).toBe("copied-stable-purchase-key");
+    expect(h.calls).toHaveLength(1);
+    expect(h.calls[0]!.body).toEqual({ kind: "subscription", plan: "scale", checkoutProtocol: "stripe-direct-v1" });
+    expect(h.err()).toBe("");
+    expect(parseJsonOut(h.out()).data).toMatchObject({ checkout_url: "https://stripe.test/direct", waited: false });
   });
 }

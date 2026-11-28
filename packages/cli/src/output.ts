@@ -55,7 +55,8 @@ export function fail(deps: CliDeps, json: boolean, error: CliError): void {
 
 // Maps common server error codes / statuses to an actionable hint so an agent
 // (or human) knows the exact next command to run.
-function hintFor(error: MaileryError): string | undefined {
+function hintFor(error: MaileryError, env: Record<string, string | undefined> = {}): string | undefined {
+  const copy = checkoutCountryCopy(env);
   // A server-supplied hint (error.details.hint) is the most specific next
   // action for this exact failure — prefer it over the generic code map below.
   // Used e.g. by the domain-purchase settled-funds/cooling-off gate.
@@ -72,16 +73,16 @@ function hintFor(error: MaileryError): string | undefined {
   if (code === "invalid_plan") {
     const valid = (error.details as { valid_plans?: unknown } | undefined)?.valid_plans;
     const plans = Array.isArray(valid) && valid.length ? valid.join(" or ") : "pro or scale";
-    return `Choose a real paid plan: \`mailery subscribe ${Array.isArray(valid) && valid[0] ? String(valid[0]) : "pro"}\` (valid: ${plans}).`;
+    return copy.invalidPlanHint(Array.isArray(valid) && valid[0] ? String(valid[0]) : "pro", plans);
   }
   if (code === "send_limit_reached") {
-    return "The Free plan's monthly send allowance is used up. Run `mailery subscribe pro` (10,000 emails/mo) for a bigger allowance.";
+    return copy.sendLimitHint;
   }
   if (code === "free_plan_shared_domain_required" || code === "mailbox_quota_exceeded" || code === "domain_quota_exceeded") {
-    return "This is beyond the Free plan (1 shared-domain mailbox, 0 custom domains). Run `mailery subscribe pro` to unlock it.";
+    return copy.planQuotaHint;
   }
   if (error.status === 402 || code === "billing_required") {
-    return "This feature needs a paid plan. Run `mailery subscribe pro`, then retry. (The Free plan already covers keys, one shared-domain mailbox, and 3,000 sends/mo.)";
+    return copy.billingRequiredHint;
   }
   if (error.status === 401 || code === "unauthorized") {
     return "Your credentials are missing or invalid. Run `mailery login`, then `mailery keys create --scopes full`.";
@@ -149,14 +150,14 @@ function hintFor(error: MaileryError): string | undefined {
 export const RESETUP_PAUSES_SENDING = "Note: re-running setup re-plans the domain and pauses sending until you publish the records, run `mailery domains verify <id>` and `mailery domains enable-outbound <id>` again.";
 
 /** Normalize any thrown error into a CliError envelope. */
-export function toCliError(err: unknown): CliError {
+export function toCliError(err: unknown, env: Record<string, string | undefined> = {}): CliError {
   if (err instanceof MaileryError) {
     return {
       code: err.code ?? "request_failed",
       message: err.message,
       status: err.status,
       details: err.details,
-      hint: hintFor(err),
+      hint: hintFor(err, env),
     };
   }
   if (err instanceof Error) return { code: "cli_error", message: err.message };
@@ -187,7 +188,7 @@ export async function run(deps: CliDeps, json: boolean, fn: () => Promise<void>,
   try {
     await fn();
   } catch (err) {
-    const error = toCliError(err);
+    const error = toCliError(err, json ? {} : deps.env);
     fail(deps, json, mapError ? mapError(error) : error);
   }
 }

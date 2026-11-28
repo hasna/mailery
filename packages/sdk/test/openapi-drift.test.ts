@@ -161,28 +161,36 @@ test("billing OpenAPI includes inbound usage and account exports include its ret
   expect(spec.components.schemas.AccountExport.properties.inbound_usage_windows.type).toBe("array");
 });
 
-test("Checkout preserves original retry key compatibility and documents the required country declaration", async () => {
+test("direct checkout requires a stable header and one explicit selection", async () => {
   const spec = await Bun.file(SPEC_URL).json();
   const operation = spec.paths["/api/v1/billing/checkout"].post;
   expect(operation.parameters).toContainEqual(expect.objectContaining({
-    name: "Idempotency-Key", in: "header", required: false,
+    name: "Idempotency-Key", in: "header", required: true,
     schema: { type: "string", minLength: 8, maxLength: 200 },
   }));
-  expect(operation.description).toContain("permanently replays");
-  expect(operation.description).toContain("checkout_outcome_ambiguous");
+  expect(operation.requestBody.required).toBe(true);
+  expect(operation.requestBody.content["application/json"].schema).toEqual({ $ref: "#/components/schemas/CheckoutRequest" });
+  const request = spec.components.schemas.CheckoutRequest;
+  expect(request.additionalProperties).toBe(false);
+  expect(Object.keys(request.properties).sort()).toEqual(["checkoutProtocol", "credits", "kind", "plan"]);
+  expect(request.required).toEqual(["kind", "checkoutProtocol"]);
+  expect(request.properties.checkoutProtocol.const).toBe("stripe-direct-v1");
+  expect(request.properties.plan.enum).toEqual(["pro", "scale"]);
+  expect(request.properties.credits.enum).toEqual([1000, 5000, 20000]);
+  expect(request.oneOf).toEqual([
+    { properties: { kind: { const: "subscription" } }, required: ["plan"], not: { required: ["credits"] } },
+    { properties: { kind: { const: "credit_pack" } }, required: ["credits"], not: { required: ["plan"] } },
+  ]);
   expect(operation.responses["200"].content["application/json"].schema.required).toEqual(["url"]);
 });
 
-
-test("both payable entries require full declaration for creation and expose exact historical replay", async () => {
+test("wallet takes only an amount and policy metadata remains readable", async () => {
   const spec = await Bun.file(SPEC_URL).json();
-  for (const name of ["CheckoutRequest", "WalletTopupRequest"]) {
-    const schema = spec.components.schemas[name];
-    expect(schema.allOf[0].anyOf[0].required).toEqual(["billingCountry", "residenceCountry", "countryPolicyVersion"]);
-    expect(schema.allOf[0].anyOf[1].not.anyOf).toEqual(["billingCountry", "residenceCountry", "countryPolicyVersion", "country", "countryBasis"].map(field => ({ required: [field] })));
-    expect(schema.not.anyOf).toEqual(["country", "countryBasis"].map(field => ({ required: [field] })));
-    expect(schema.description).toContain("exact historical claim");
-  }
+  const wallet = spec.components.schemas.WalletTopupRequest;
+  expect(wallet.required).toEqual(["amountCents"]);
+  expect(Object.keys(wallet.properties)).toEqual(["amountCents"]);
+  expect(wallet.additionalProperties).toBe(false);
+  expect(spec.paths["/api/v1/billing/wallet/topup"].post.responses["409"].description).toContain("wallet_funding_disabled");
   expect(spec.paths["/api/v1/billing/countries"].get.security).toEqual([]);
   expect(spec.components.schemas.CheckoutCountryPolicy.required).toContain("blocked_list_version");
   expect(spec.components.schemas.CheckoutCountryPolicy.required).toContain("blocked_list_effective_date");
@@ -191,7 +199,7 @@ test("both payable entries require full declaration for creation and expose exac
 });
 
 
-test("current Checkout protocol is pending Stripe intent with a historical replay branch", async () => {
+test("existing order review preserves its payment terms and historical replay branch", async () => {
   const spec = await Bun.file(SPEC_URL).json();
   const get = spec.paths["/api/v1/billing/checkout/{orderId}"].get;
   expect(get.parameters.find((p: any) => p.name === "checkoutProtocol").schema.const).toBe("stripe-terms-v1");

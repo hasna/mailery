@@ -172,9 +172,21 @@ async function sleep(deps: CliDeps, ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function isEntitled(overview: { subscriptions?: Array<{ status?: string }>; balance?: number }): boolean {
-  const sub = overview.subscriptions?.some((s) => s.status === "active" || s.status === "trialing");
-  return Boolean(sub) || (overview.balance ?? 0) > 0;
+/** Billing returns subscriptions newest first; only that row grants the selected plan. */
+function hasRequestedSubscription(overview: { subscriptions?: Array<{ status?: string; plan?: string; currentPeriodEnd?: string | null }> }, plan: "pro" | "scale", now: number): boolean {
+  const latest = overview.subscriptions?.[0];
+  if (!latest || latest.plan !== plan || !["active", "trialing"].includes(latest.status ?? "")) return false;
+  if (latest.currentPeriodEnd === null || latest.currentPeriodEnd === undefined) return true;
+  // Accept the timestamp format the service returns, and reject date rollover
+  // (Date.parse alone normalizes values such as February 31).
+  const end = latest.currentPeriodEnd;
+  if (typeof end !== "string") return false;
+  const timestamp = /^(\d{4}-\d{2}-\d{2})T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.exec(end);
+  if (!timestamp) return false;
+  const calendarDay = timestamp[1]!;
+  const midnight = new Date(calendarDay + "T00:00:00Z");
+  if (!Number.isFinite(midnight.getTime()) || midnight.toISOString().slice(0, 10) !== calendarDay) return false;
+  return Date.parse(end) > now;
 }
 
 // ─── account export (page walk) ──────────────────────────────────────────────
@@ -647,7 +659,7 @@ export function buildProgram(deps: CliDeps): Command {
         result.user.emailVerifiedAt ? "" : "Verify your email: open the one-time link we just sent (a browser step), then confirm from the terminal with `mailery verify`.",
         "You're on the Free plan: 1 mailbox on the shared subdomain + 3,000 emails/mo — no subscription needed.",
         "Next: `mailery keys create --scopes full`, then `mailery mailboxes create <name>@<shared-domain>`.",
-        "Custom domains and higher limits: `mailery subscribe pro`.",
+        countryCopy.signupPaidHint,
       ].filter(Boolean));
     }, error => discoveredTerms ? withTermsDiscovery(error, discoveredTerms, resolveBaseUrl(deps.env)) : error);
   });
@@ -953,25 +965,15 @@ export function buildProgram(deps: CliDeps): Command {
   });
 
   // ── billing ──
-  // Read the server's current policy before dispatch. Always emit this disclosure,
-  // including JSON automation (stderr), before any payable-session POST.
-  async function paidCountryDeclaration(client: MaileryClient, opts: { billingCountry?: string; residenceCountry?: string; countryPolicyVersion?: string; replayLegacy?: boolean }) {
-    if (opts.replayLegacy) {
-      if (opts.billingCountry !== undefined || opts.residenceCountry !== undefined || opts.countryPolicyVersion !== undefined) throw new MaileryError(countryCopy.legacyConflict, { code: "cli_usage_error" });
-      return {};
+  function requirePurchaseKey(value: string | undefined, json: boolean): string {
+    const key = value?.trim();
+    if (!key || key.length < 8 || key.length > 200 || /[^\x20-\x7e]/.test(key)) {
+      throw new MaileryError((json ? english : countryCopy).purchaseKeyRequired, { code: "idempotency_key_required" });
     }
-    const policy = await client.getCheckoutCountryPolicy();
-    deps.stderr(`${countryCopy.restrictions} ${policy.restricted_countries.join(", ")}. ${countryCopy.review} ${client.baseUrl}${policy.disclosure_path}. ${countryCopy.free}\n`);
-    if (!opts.billingCountry || !opts.residenceCountry) throw new MaileryError(countryCopy.required, { code: "checkout_country_required", details: policy });
-    if (!opts.countryPolicyVersion) throw new MaileryError(countryCopy.policyRequired, { code: "checkout_country_policy_required", details: policy });
-    return { billingCountry: opts.billingCountry.trim().toUpperCase(), residenceCountry: opts.residenceCountry.trim().toUpperCase(), countryPolicyVersion: opts.countryPolicyVersion };
+    return key;
   }
   const subscribe = paidLeaf(program, "subscribe <plan>", countryCopy.subscribeCommand);
   subscribe
-    .option("--billing-country <code>", countryCopy.billingCountryOption)
-    .option("--residence-country <code>", countryCopy.residenceCountryOption)
-    .option("--country-policy-version <version>", countryCopy.policyOption)
-    .option("--replay-legacy", countryCopy.legacyOption)
     .option("--no-wait", countryCopy.noWaitOption)
     .option("--idempotency-key <key>", countryCopy.purchaseKeyOption)
     .option("--resume", countryCopy.resumeOption)
@@ -979,32 +981,35 @@ export function buildProgram(deps: CliDeps): Command {
     .option("--interval <seconds>", countryCopy.intervalOption, "3");
   subscribe.action(async (plan: string) => {
     const json = jsonOf(subscribe, deps);
-    const opts = subscribe.opts<{ wait: boolean; timeout: string; interval: string; idempotencyKey?: string; resume?: boolean; billingCountry?: string; residenceCountry?: string; countryPolicyVersion?: string; replayLegacy?: boolean }>();
+    const opts = subscribe.opts<{ wait: boolean; timeout: string; interval: string; idempotencyKey?: string; resume?: boolean }>();
     await runPaid(json, async () => {
       const client = buildClient(deps, { preferSession: true });
-      if (opts.resume && (!opts.wait || opts.idempotencyKey)) {
+      if (opts.resume && (!opts.wait || opts.idempotencyKey !== undefined)) {
         throw new MaileryError(json ? english.resumeConflict : countryCopy.resumeConflict, { code: "cli_usage_error" });
       }
-      const url = opts.resume ? undefined : await client.createCheckout({ kind: "subscription", plan, idempotencyKey: opts.idempotencyKey, ...await paidCountryDeclaration(client, opts) });
-      if (url && deps.interactive) deps.openBrowser?.(url);
-      if (!opts.wait) {
+      if (plan !== "pro" && plan !== "scale") {
+        throw new MaileryError((json ? english : countryCopy).planRequired, { code: "cli_usage_error" });
+      }
+      const url = opts.resume ? undefined : await client.createCheckout({ kind: "subscription", plan, idempotencyKey: requirePurchaseKey(opts.idempotencyKey, json) });
+      if (url && deps.interactive && !json) deps.openBrowser?.(url);
+      if (!opts.resume && (!opts.wait || json || !deps.interactive)) {
         ok(deps, json, { plan, checkout_url: url, waited: false }, [`${countryCopy.checkoutLabel} ${url}`, countryCopy.completePayment(plan)]);
         return;
       }
-      if (!json) deps.stderr(`${url ? `${countryCopy.checkoutLabel} ${url}\n` : ""}${countryCopy.waiting}`);
+      if (!json) deps.stderr(`${url ? `${countryCopy.checkoutLabel} ${url}\n` : ""}${countryCopy.waiting(plan)}`);
       const timeoutMs = Math.max(1, Number(opts.timeout) || 300) * 1000;
       const intervalMs = Math.max(1, Number(opts.interval) || 3) * 1000;
       const deadline = Date.now() + timeoutMs;
       for (;;) {
         const overview = await client.getBillingStatus();
-        if (isEntitled(overview)) {
+        if (hasRequestedSubscription(overview, plan, Date.now())) {
           if (!json) deps.stderr(`${countryCopy.active}\n`);
-          ok(deps, json, { plan, checkout_url: url, waited: true, entitled: true, balance: overview.balance, subscriptions: overview.subscriptions }, `${countryCopy.entitlementActive} ${overview.balance === undefined ? "?" : number(overview.balance)}.`);
+          ok(deps, json, { plan, checkout_url: url, waited: true, entitled: true, subscription_active: true, balance: overview.balance, subscriptions: overview.subscriptions }, countryCopy.subscriptionActive(plan, overview.balance === undefined ? "?" : number(overview.balance)));
           return;
         }
         if (Date.now() + intervalMs >= deadline) {
           if (!json) deps.stderr(`${countryCopy.timedOut}\n`);
-          fail(deps, json, { code: "entitlement_timeout", message: (json ? english : countryCopy).entitlementTimeout(json ? String(Math.round(timeoutMs / 1000)) : number(Math.round(timeoutMs / 1000))), hint: (json ? english : countryCopy).entitlementHint });
+          fail(deps, json, { code: "entitlement_timeout", message: (json ? english : countryCopy).entitlementTimeout(plan, json ? String(Math.round(timeoutMs / 1000)) : number(Math.round(timeoutMs / 1000))), hint: (json ? english : countryCopy).entitlementHint });
           return;
         }
         if (!json) deps.stderr(".");
@@ -1014,6 +1019,22 @@ export function buildProgram(deps: CliDeps): Command {
   });
 
   const billing = program.command("billing").description("Billing, prepaid wallet, and usage");
+  const buyCredits = paidLeaf(billing, "buy-credits <credits>", countryCopy.buyCreditsCommand);
+  buyCredits.option("--idempotency-key <key>", countryCopy.purchaseKeyOption);
+  buyCredits.action(async (value: string) => {
+    const json = jsonOf(buyCredits, deps);
+    await runPaid(json, async () => {
+      const credits = Number(value);
+      if (!/^\d+$/.test(value) || !Number.isSafeInteger(credits) || credits <= 0) {
+        throw new MaileryError((json ? english : countryCopy).creditsRequired, { code: "cli_usage_error" });
+      }
+      const idempotencyKey = requirePurchaseKey(buyCredits.opts<{ idempotencyKey?: string }>().idempotencyKey, json);
+      const url = await buildClient(deps, { preferSession: true }).createCheckout({ kind: "credit_pack", credits, idempotencyKey });
+      if (deps.interactive) deps.openBrowser?.(url);
+      ok(deps, json, { credits, checkout_url: url }, [`${countryCopy.checkoutLabel} ${url}`, countryCopy.completeCreditPayment]);
+    });
+  });
+
   const purchases = paidLeaf(billing, "purchases", countryCopy.purchasesCommand);
   purchases.option("--limit <n>", countryCopy.pageOption).option("--cursor <cursor>", countryCopy.cursorOption);
   purchases.action(async () => {
@@ -1123,15 +1144,11 @@ export function buildProgram(deps: CliDeps): Command {
   });
 
   const billingAddFunds = paidLeaf(billing, "add-funds <amount>", countryCopy.fundingCommand);
-  billingAddFunds.option("--billing-country <code>", countryCopy.billingCountryOption);
-  billingAddFunds.option("--residence-country <code>", countryCopy.residenceCountryOption);
-  billingAddFunds.option("--country-policy-version <version>", countryCopy.policyOption);
-  billingAddFunds.option("--replay-legacy", countryCopy.legacyOption);
   billingAddFunds.option("--yes", countryCopy.topupYesOption);
   billingAddFunds.option("--idempotency-key <key>", countryCopy.topupKeyOption);
   billingAddFunds.action(async (amount: string) => {
     const json = jsonOf(billingAddFunds, deps);
-    const opts = billingAddFunds.opts<{ yes?: boolean; idempotencyKey?: string; billingCountry?: string; residenceCountry?: string; countryPolicyVersion?: string; replayLegacy?: boolean }>();
+    const opts = billingAddFunds.opts<{ yes?: boolean; idempotencyKey?: string }>();
     await runPaid(json, async () => {
       const amountCents = parseUsdAmountToCents(amount);
       if (amountCents === undefined) {
@@ -1172,7 +1189,7 @@ export function buildProgram(deps: CliDeps): Command {
         return;
       }
       const client = buildClient(deps, { preferSession: true });
-      const result = await client.topUpWallet({ amountCents, idempotencyKey: opts.idempotencyKey, ...await paidCountryDeclaration(client, opts) });
+      const result = await client.topUpWallet({ amountCents, idempotencyKey: requirePurchaseKey(opts.idempotencyKey, json) });
       if (deps.interactive && result.url) deps.openBrowser?.(result.url);
       ok(deps, json, result, [
         countryCopy.topupStarted(money(amountCents)),

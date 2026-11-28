@@ -26,7 +26,7 @@ for (const language of ["en", "ro"] as const) {
     for (const [name, description] of [
       ["purchases", copy.purchasesCommand], ["withdraw", copy.withdrawCommand],
       ["confirm-withdrawal", copy.confirmWithdrawalCommand], ["withdrawal", copy.withdrawalCommand],
-      ["order", copy.orderCommand], ["confirm-order", copy.confirmCommand], ["countries", copy.command], ["add-funds", copy.fundingCommand],
+      ["order", copy.orderCommand], ["confirm-order", copy.confirmCommand], ["countries", copy.command], ["add-funds", copy.fundingCommand], ["buy-credits", copy.buyCreditsCommand],
     ]) {
       const help = billing.commands.find(command => command.name() === name)!.helpInformation().replace(/\s+/g, " ");
       expect(help).toContain(description!);
@@ -176,15 +176,15 @@ test("malformed, unreadable and uncertain language preferences refuse explicitly
 });
 
 
-test("Romanian entitlement output formats numbers while JSON preserves neutral numeric values", async () => {
+test("Romanian selected-subscription output formats credit balance while JSON identifies the active plan", async () => {
   for (const json of [false, true]) {
-    const h = harness("ro", () => ({ body: { balance: 1234, subscriptions: [] } }));
+    const h = harness("ro", () => ({ body: { balance: 1234, subscriptions: [{ plan: "pro", status: "active" }] } }));
     await runCli(argv("subscribe", "pro", "--resume", ...(json ? ["--json"] : [])), h.deps);
     expect(h.exitCode()).toBe(0);
     expect(h.calls).toHaveLength(1);
     expect(h.calls[0]!.method).toBe("GET");
     if (json) expect((parseJsonOut(h.out()).data as { balance: number }).balance).toBe(1234);
-    else expect(h.out()).toContain("Acces activ. Sold: 1.234.");
+    else expect(h.out()).toContain("Abonamentul pro este activ. Soldul creditelor: 1.234.");
   }
 });
 
@@ -208,3 +208,41 @@ test("Romanian SDK-owned session and version refusals are localized without disp
     else expect(malformed.err()).toContain(copy.protocolInputRequired);
   }
 });
+
+
+for (const language of ["en", "ro"] as const) {
+  test(`${language}: paid next-command hints carry a caller-owned retry key`, async () => {
+    const copy = checkoutCountryCopy({ MAILERY_LANGUAGE: language });
+    for (const [code, hint] of [
+      ["invalid_plan", copy.invalidPlanHint("scale", "scale")],
+      ["send_limit_reached", copy.sendLimitHint],
+      ["free_plan_shared_domain_required", copy.planQuotaHint],
+      ["mailbox_quota_exceeded", copy.planQuotaHint],
+      ["domain_quota_exceeded", copy.planQuotaHint],
+      ["billing_required", copy.billingRequiredHint],
+    ]) {
+      const h = harness(language, () => ({ status: 400, body: { error: { code, message: "Server text", details: { valid_plans: ["scale"] } } } }));
+      await runCli(argv("domains", "search", "owned.example"), h.deps);
+      expect(h.err()).toContain(hint!);
+      expect(h.err()).toContain("--idempotency-key <your-stable-purchase-key>");
+      expect(h.calls).toHaveLength(1);
+    }
+  });
+
+  test(`${language}: JSON paid next-command hints stay English with the same key placeholder`, async () => {
+    const h = harness(language, () => ({ status: 402, body: { error: { code: "billing_required", message: "Server text" } } }));
+    await runCli(argv("domains", "search", "owned.example", "--json"), h.deps);
+    expect(parseJsonOut(h.out()).error?.hint).toBe(checkoutCountryCopy({}).billingRequiredHint);
+    expect(h.calls).toHaveLength(1);
+  });
+
+  test(`${language}: signup advice uses the localized direct checkout command`, async () => {
+    const h = harness(language, call => ({ body: call.path.endsWith("/terms/current")
+      ? { version, url: "/terms" }
+      : { token: "synthetic-session", user: { email: "fixture@example.test", emailVerifiedAt: "2030-01-01T00:00:00Z" }, tenant: { slug: "fixture" } } }));
+    await runCli(argv("signup", "--email", "fixture@example.test", "--password", "Synthetic password 1234", "--accept-terms", version), h.deps);
+    expect(h.exitCode()).toBe(0);
+    expect(h.out()).toContain(checkoutCountryCopy({ MAILERY_LANGUAGE: language }).signupPaidHint);
+    expect(h.out()).toContain("--idempotency-key <your-stable-purchase-key>");
+  });
+}

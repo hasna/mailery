@@ -43,14 +43,11 @@ await mailery.signup({ email: "agent@example.com", password: "<password>", accep
 // 2. Mint a scoped API key for daily use.
 const { key } = await mailery.createKey({ name: "agent", scopes: ["mail_read", "mail_write"] });
 
-// 3. Subscribe, then wait for the entitlement to land after the Stripe redirect.
-const countryPolicy = await mailery.getCheckoutCountryPolicy();
-// Show the restrictions and obtain both customer declarations before continuing.
+// 3. Choose a paid plan and retain its stable key for this purchase.
 const checkoutUrl = await mailery.createCheckout({
-  plan: "pro", billingCountry: "US", residenceCountry: "US",
-  countryPolicyVersion: countryPolicy.version, idempotencyKey: "<stable-purchase-key>",
+  kind: "subscription", plan: "pro", idempotencyKey: "my-pro-purchase-001",
 }); // paid tier: "pro" or "scale"
-// Give checkoutUrl to the customer to review the Mailery order and continue to Stripe.
+// Give checkoutUrl to the customer to complete payment on the hosted page.
 // Wait only after their payment action.
 await mailery.waitForEntitlement({ timeoutMs: 120_000 });
 
@@ -90,11 +87,7 @@ raises `MaileryAuthRequiredError` before any request is made.
 
 ### Containment-gated surface
 
-- **`purchaseDomain()`** is live (`POST /api/v1/domains/purchase`, pivot phase
-  **P5**). It spends real money and is gated by the P4 billing-containment layer:
-  a tenant's FIRST purchase requires a settled payment on file and an account
-  older than the configured cooling-off window, else it returns
-  `403 settled_funds_required` (the error `details.hint` names the next action).
+- **`purchaseDomain()`**, domain renewals and new wallet funding are disabled at paid opening. The server returns `domain_sales_disabled` or `wallet_funding_disabled`. Supported existing request replay and reconciliation remain available. Connect a domain you already own instead.
 - **`revokeAllKeys()`** is live (`POST /api/v1/keys/revoke-all`, pivot D-3) — the
   password-authenticated break-glass path that revokes every API key.
 
@@ -105,29 +98,33 @@ Subclasses: `MaileryAuthRequiredError` (missing credential, no request made),
 `MaileryTimeoutError` (`waitForEntitlement` deadline), and
 `NotYetAvailableError` (route not shipped yet).
 
-Checkout retries retain the original purchase intent. Supply and persist an explicit `idempotencyKey` in SDK `createCheckout({...})`, or `--idempotency-key` on CLI `subscribe`, for a deliberate purchase. Never change it on timeout or an uncertain outcome. New purchases require all country declaration fields. Omitting those fields can only replay an exact pre-country claim with its original key (including its historical no-header key); it cannot create a new claim. A deliberate identical repeat purchase needs an explicit fresh key. Use `mailery subscribe pro --resume` or `getBillingStatus()` to observe entitlement without opening Checkout.
+Checkout requires a caller-supplied stable purchase key, 8–200 printable ASCII characters after trimming. Keep that key and the exact plan or credit-pack selection after a timeout or uncertain outcome; the client reuses them on retries. A deliberate separate purchase needs a new key. A new CLI subscription in JSON mode or with piped output returns the checkout URL immediately. After payment, `mailery subscribe pro --resume --json` waits for the current Pro subscription to become active. SDK callers can inspect the current subscription in `getBillingStatus()`.
 
-## Paid purchase declarations and retries
+## Direct checkout and retries
 
-Read `getCheckoutCountryPolicy()` and show its restrictions before asking the customer for both their billing country and their country of residence. Free signup and free use do not require a country declaration.
+An authenticated user session is required. Choose an explicit `pro` or `scale` subscription or a positive integer send-credit pack. `createCheckout()` sends `checkoutProtocol: "stripe-direct-v1"` and returns the hosted payment URL. The SDK does not collect billing or residence country; billing details are collected on the payment page.
 
 ```ts
-const policy = await mailery.getCheckoutCountryPolicy();
-// Show policy to the customer and obtain their own declaration first.
-const purchase = {
-  kind: "subscription" as const,
+import type { CreateCheckoutInput } from "@hasna/mailery/sdk";
+
+const purchase: CreateCheckoutInput = {
+  kind: "subscription",
   plan: "pro",
-  billingCountry: "US",
-  residenceCountry: "US",
-  countryPolicyVersion: policy.version,
-  idempotencyKey: "<stable-purchase-key>",
+  idempotencyKey: "my-pro-purchase-001",
 };
 const checkoutUrl = await mailery.createCheckout(purchase);
+
+// A separate purchase, with its own persisted key:
+const creditPackUrl = await mailery.createCheckout({
+  kind: "credit_pack", credits: 1000, idempotencyKey: "my-credit-purchase-001",
+});
 ```
 
-Retain the complete original input on every retry, including its policy version. Never replace the purchase key after a timeout. `topUpWallet()` takes the same country fields plus `amountCents` and a stable `idempotencyKey`, but new wallet funding is disabled at paid opening (`wallet_funding_disabled`). Existing exact request replay remains available. Omit all country fields only when replaying an exact pre-country purchase with its original key and amount. The server refuses a missing historical claim before creating a payable session. The checkout URL still requires the customer's payment action.
+Keep the complete original selection and key on every retry. Keys are trimmed and must contain 8–200 printable ASCII characters. Missing keys, unsupported selections, country declaration fields, and legacy string/default calls fail before HTTP. A timeout or `checkout_outcome_ambiguous` never warrants a new key for the same purchase.
 
-MCP clients first call `get_terms` and obtain explicit acceptance before `signup` or `accept_terms`. Before `add_wallet_funds`, call `get_checkout_country_policy`, show its restrictions, and retain both customer declarations and original policy version.
+`topUpWallet()` takes only `amountCents` (an integer from 1000 to 100000) and a stable `idempotencyKey`. New wallet funding remains disabled (`wallet_funding_disabled`); supported existing exact request replay remains available. It does not collect country declarations.
+
+MCP exposes 32 tools, including `create_checkout` with the same explicit purchase selection and key. Account Terms remain separate: MCP clients read `get_terms` and obtain explicit acceptance before `signup` or `accept_terms`.
 
 ## Terms receipt client metadata
 
@@ -137,9 +134,9 @@ Acceptance receipts add `client: { declaration, name, version }`. `declared` pre
 
 Show the exact Terms link and version to the person. Run `mailery terms --accept <exact-version>` or MCP `accept_terms` only after an explicit yes from the person or an agent they authorized. Never select a default/latest version. The server refuses a version that is not currently published. CLI signup JSON includes `data.terms` on success and `error.terms` on any failure after successful discovery. Object-valued error details also retain `details.terms`; unrelated detail fields and non-object details are preserved. MCP signup includes `terms` after discovery. A version-race error (`terms_version_changed`, HTTP 409) supplies newer authoritative Terms: both clients prefer that server version and resolve its URL against the configured API base, including the copy in server error details. Other later errors retain the successful preflight URL and exact version. A failed Terms preflight adds no discovery fields. Neither client fetches Terms again after signup. `mailery terms --json` and MCP `get_terms` expose `url` and `version` directly in their discovery result. SDK method response shapes are unchanged.
 
-## Current order preparation
+## Historical order compatibility
 
-`createCheckout()` supplies `checkoutProtocol: "stripe-terms-v1"` when country declarations are present. The returned Mailery order URL lets the customer review and continue to Stripe. For an existing order, `getCheckoutOrder(orderId)` requests the same protocol and returns `paymentTerms` as pending intent. Reading it never accepts Terms.
+For an existing historical order, `getCheckoutOrder(orderId)` requests `stripe-terms-v1` and returns `paymentTerms` as pending intent. Reading it never accepts Terms. `confirmCheckoutOrder()` continues that order using its exact protocol/version and stable confirmation key. Neither method is part of new direct checkout. `getCheckoutCountryPolicy()` remains a passive historical metadata read and is not a checkout prerequisite.
 
 ```ts
 const order = await mailery.getCheckoutOrder(orderId);
@@ -148,11 +145,11 @@ if (order.paymentTerms) {
     language: "en",
     checkoutProtocol: order.paymentTerms.protocol,
     checkoutTermsVersion: order.paymentTerms.version,
-    idempotencyKey: "<stable-confirmation-key>",
+    idempotencyKey: "my-order-confirmation-001",
   });
-  // Give stripeUrl to the customer. Required Terms acceptance happens on Stripe
+  // Give stripeUrl to the customer. Required Terms acceptance happens on the payment page
   // and applies only when payment succeeds. Keep the exact input for retries.
 }
 ```
 
-Historical `CheckoutConsentInput` remains available only for server-enforced replay of fulfilled historical orders. Current MCP confirmation requires the exact protocol and version and refuses the old choice fields.
+Historical `CheckoutConsentInput` remains available only for server-enforced replay of fulfilled historical orders. MCP confirmation of an existing order requires the exact protocol and version and refuses the old choice fields.

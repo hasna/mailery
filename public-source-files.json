@@ -39,6 +39,7 @@
   "packages/cli/test/purchase-withdrawal.test.ts",
   "packages/cli/test/sales-scope.test.ts",
   "packages/cli/test/send-parity.test.ts",
+  "packages/cli/test/subscription-selection.test.ts",
   "packages/cli/test/support.ts",
   "packages/cli/test/suppressions.test.ts",
   "packages/cli/test/terms.test.ts",

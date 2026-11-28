@@ -107,12 +107,12 @@ describe("Checkout caller binding", () => {
     });
     await expect(client.createCheckout({ kind: "subscription", plan: "pro", idempotencyKey: "stable-sdk-purchase" })).resolves.toBe("https://stripe.test/original");
     expect(requests).toEqual([
-      { key: "stable-sdk-purchase", body: { kind: "subscription", plan: "pro" } },
-      { key: "stable-sdk-purchase", body: { kind: "subscription", plan: "pro" } },
+      { key: "stable-sdk-purchase", body: { kind: "subscription", plan: "pro", checkoutProtocol: "stripe-direct-v1" } },
+      { key: "stable-sdk-purchase", body: { kind: "subscription", plan: "pro", checkoutProtocol: "stripe-direct-v1" } },
     ]);
   });
 
-  test("credit-pack creation propagates an explicit key, while 0.1.0's string call remains headerless", async () => {
+  test("credit-pack creation requires an explicit key and old string calls are refused", async () => {
     const requests: Array<{ key?: string; body: unknown }> = [];
     const client = new MaileryClient({
       baseUrl: "https://mailery.test", sessionToken: "synthetic-session",
@@ -122,10 +122,9 @@ describe("Checkout caller binding", () => {
       },
     });
     await client.createCheckout({ kind: "credit_pack", credits: 1000, idempotencyKey: "stable-pack-purchase" });
-    await client.createCheckout("pro");
+    await expect(client.createCheckout("pro" as any)).rejects.toMatchObject({ code: "invalid_checkout_input" });
     expect(requests).toEqual([
-      { key: "stable-pack-purchase", body: { kind: "credit_pack", credits: 1000 } },
-      { key: undefined, body: { kind: "subscription", plan: "pro" } },
+      { key: "stable-pack-purchase", body: { kind: "credit_pack", credits: 1000, checkoutProtocol: "stripe-direct-v1" } },
     ]);
   });
 
@@ -135,7 +134,7 @@ describe("Checkout caller binding", () => {
       baseUrl: "https://mailery.test", sessionToken: "synthetic-session",
       fetch: async () => { calls++; return response(409, { error: { code: "checkout_outcome_ambiguous", message: "retain the original purchase key" } }); },
     });
-    await expect(client.createCheckout({ plan: "pro", idempotencyKey: "uncertain-purchase" })).rejects.toMatchObject({ code: "checkout_outcome_ambiguous" });
+    await expect(client.createCheckout({ kind: "subscription", plan: "pro", idempotencyKey: "uncertain-purchase" })).rejects.toMatchObject({ code: "checkout_outcome_ambiguous" });
     expect(calls).toBe(1);
   });
 });

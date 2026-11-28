@@ -66,11 +66,25 @@ const sendAttachments = {
 
 export const MCP_TOOLS: McpToolDef[] = [
   {
-    name: "get_checkout_order", description: "Read an existing Mailery order and its payment-page Terms intent. Pending intent is not account acceptance.",
+    name: "create_checkout",
+    description: "Create a hosted payment page for an explicitly selected Mailery pro or scale subscription, or send-credit pack. Requires an authenticated user session. Return the URL to the buyer; payment takes place on that page. Persist and reuse the same idempotencyKey for retries of this purchase.",
+    annotations: { idempotentHint: true },
+    inputSchema: {
+      type: "object", additionalProperties: false, required: ["kind", "idempotencyKey"],
+      properties: {
+        kind: { type: "string", enum: ["subscription", "credit_pack"] },
+        plan: { type: "string", enum: ["pro", "scale"], description: "Required for kind subscription. Omit for kind credit_pack." },
+        credits: { type: "integer", minimum: 1, maximum: Number.MAX_SAFE_INTEGER, description: "Required for kind credit_pack. Omit for kind subscription." },
+        idempotencyKey: { type: "string", minLength: 8, maxLength: 200, pattern: "^[ -~]+$", description: "Caller-stable purchase key, 8–200 printable ASCII characters after trimming. Reuse across retries; never reuse for a different purchase." },
+      },
+    },
+  },
+  {
+    name: "get_checkout_order", description: "Read a legacy Mailery order and its payment-page Terms intent. Pending intent is not account acceptance. New purchases use create_checkout.",
     inputSchema: { type: "object", required: ["orderId"], properties: { orderId: { type: "string" } } }, annotations: { readOnlyHint: true },
   },
   {
-    name: "confirm_checkout_order", description: "Continue one order to Stripe with its exact protocol and version. Any required Terms acceptance takes place only on Stripe’s payment page and applies only when payment succeeds. This tool never records acceptance.",
+    name: "confirm_checkout_order", description: "Continue a legacy order with its exact protocol and version. Any required Terms acceptance takes place only on the payment page and applies only when payment succeeds. This tool never records acceptance. New purchases use create_checkout directly.",
     inputSchema: {type:"object",required:["orderId","language","checkoutProtocol","checkoutTermsVersion","idempotencyKey"],properties:{orderId:{type:"string"},language:{type:"string",enum:["en","ro"]},checkoutProtocol:{type:"string",const:"stripe-terms-v1"},checkoutTermsVersion:{type:"string"},idempotencyKey:{type:"string"}}},
   },
   {
@@ -309,22 +323,20 @@ export const MCP_TOOLS: McpToolDef[] = [
   {name:"get_purchase_withdrawal",description:"Read the withdrawal request, email acknowledgement and refund status. A confirmed request is not a settled refund.",annotations:{readOnlyHint:true},inputSchema:{type:"object",required:["requestId"],properties:{requestId:{type:"string"}}}},
   {
     name: "get_checkout_country_policy",
-    description: "First checkout step. Read and show the current country restrictions to the customer before preparing a paid purchase. Signup and free use remain open. Obtain both billing country and country of residence declarations and retain this policy version for add_wallet_funds.",
+    description: "Read legacy checkout policy metadata. This is not a checkout prerequisite; use create_checkout for a subscription or send-credit pack.",
     annotations: { readOnlyHint: true },
     inputSchema: { type: "object", properties: {} },
   },
   {
     name: "add_wallet_funds",
-    description: "New wallet funding is unavailable at paid opening (wallet_funding_disabled). Retained for replay of an existing checkout attempt. Preserve its original amount, key and country declaration exactly. Plans and send-credit packs remain available.",
+    description: "New wallet funding is unavailable at paid opening (wallet_funding_disabled). Plans and send-credit packs use create_checkout. This tool requires a stable caller-supplied idempotencyKey and an authenticated user session.",
     inputSchema: {
       type: "object",
+      additionalProperties: false,
       required: ["amountCents", "idempotencyKey"],
       properties: {
-        billingCountry: { type: "string", description: "Customer-declared ISO 3166-1 alpha-2 billing country. Never infer it." },
-        residenceCountry: { type: "string", description: "Independently declared ISO 3166-1 alpha-2 country of residence. Never infer it." },
-        countryPolicyVersion: { type: "string", description: "Original version from get_checkout_country_policy after showing its restrictions to the customer. Retain it on every retry, even after the current policy changes." },
-        amountCents: { type: "integer", minimum: 1000, description: "USD cents to add; at least 1000 ($10.00)." },
-        idempotencyKey: { type: "string", description: "Caller-stable key for this top-up attempt." },
+        amountCents: { type: "integer", minimum: 1000, maximum: Number.MAX_SAFE_INTEGER, description: "USD cents to add; at least 1000 ($10.00)." },
+        idempotencyKey: { type: "string", minLength: 8, maxLength: 200, pattern: "^[ -~]+$", description: "Caller-stable key for this top-up attempt, 8–200 printable ASCII characters after trimming." },
       },
     },
   },
@@ -609,10 +621,26 @@ export async function callTool(name: string, rawArgs: Record<string, unknown> | 
       }
       case "list_digests":
         return textResult(await client.listDigests({ limit: typeof args.limit === "number" ? args.limit : undefined }));
+      case "create_checkout": {
+        if (Object.keys(args).some(key => !["kind", "plan", "credits", "idempotencyKey"].includes(key))) {
+          return textResult({ code: "bad_request", message: "create_checkout accepts only kind, plan or credits, and idempotencyKey" }, true);
+        }
+        const idempotencyKey = typeof args.idempotencyKey === "string" ? args.idempotencyKey.trim() : "";
+        if (idempotencyKey.length < 8 || idempotencyKey.length > 200 || /[^\x20-\x7e]/.test(idempotencyKey)) {
+          return textResult({ code: "bad_request", message: "idempotencyKey must be 8–200 printable ASCII characters after trimming" }, true);
+        }
+        if (args.kind === "subscription" && (args.plan === "pro" || args.plan === "scale") && !Object.hasOwn(args, "credits")) {
+          return textResult({ url: await client.createCheckout({ kind: "subscription", plan: args.plan, idempotencyKey }) });
+        }
+        if (args.kind === "credit_pack" && typeof args.credits === "number" && Number.isSafeInteger(args.credits) && args.credits > 0 && !Object.hasOwn(args, "plan")) {
+          return textResult({ url: await client.createCheckout({ kind: "credit_pack", credits: args.credits, idempotencyKey }) });
+        }
+        return textResult({ code: "bad_request", message: "Select kind subscription with plan pro or scale, or kind credit_pack with a positive integer credits value" }, true);
+      }
       case "get_checkout_order":
         return textResult(await client.getCheckoutOrder(arg<string>(args, "orderId")));
       case "confirm_checkout_order": {
-        if(args.checkoutProtocol!=="stripe-terms-v1" || !/^[a-f0-9]{64}$/.test(String(args.checkoutTermsVersion)) || !["en","ro"].includes(String(args.language)) || ["requestImmediatePerformance","acknowledgeWithdrawal","immediateVersion","withdrawalVersion","acceptedTerms"].some(k=>Object.hasOwn(args,k))) return textResult({code:"checkout_protocol_required",message:"Read the current order protocol and version before continuing to Stripe."},true);
+        if(args.checkoutProtocol!=="stripe-terms-v1" || !/^[a-f0-9]{64}$/.test(String(args.checkoutTermsVersion)) || !["en","ro"].includes(String(args.language)) || ["requestImmediatePerformance","acknowledgeWithdrawal","immediateVersion","withdrawalVersion","acceptedTerms","billingCountry","residenceCountry","countryPolicyVersion"].some(k=>Object.hasOwn(args,k))) return textResult({code:"checkout_protocol_required",message:"Read the current order protocol and version before continuing to Stripe."},true);
         return textResult({url:await client.confirmCheckoutOrder(arg<string>(args,"orderId"),{language:args.language as "en"|"ro",checkoutProtocol:"stripe-terms-v1",checkoutTermsVersion:arg<string>(args,"checkoutTermsVersion"),idempotencyKey:arg<string>(args,"idempotencyKey")})});
       }
       case "get_billing_status":
@@ -632,13 +660,16 @@ export async function callTool(name: string, rawArgs: Record<string, unknown> | 
       case "get_checkout_country_policy":
         return textResult(await client.getCheckoutCountryPolicy());
       case "add_wallet_funds": {
+        if (Object.keys(args).some(key => !["amountCents", "idempotencyKey"].includes(key))) {
+          return textResult({ code: "bad_request", message: "add_wallet_funds accepts only amountCents and idempotencyKey" }, true);
+        }
         const amountCents = arg<number>(args, "amountCents");
-        const idempotencyKey = arg<string>(args, "idempotencyKey");
+        const idempotencyKey = typeof args.idempotencyKey === "string" ? args.idempotencyKey.trim() : "";
         if (!Number.isSafeInteger(amountCents) || amountCents < 1000) {
           return textResult({ code: "bad_request", message: "amountCents must be an integer of at least 1000 ($10.00)" }, true);
         }
-        if (!idempotencyKey) return textResult({ code: "bad_request", message: "idempotencyKey is required" }, true);
-        return textResult(await client.topUpWallet({ amountCents, idempotencyKey, billingCountry: arg<string>(args, "billingCountry"), residenceCountry: arg<string>(args, "residenceCountry"), countryPolicyVersion: arg<string>(args, "countryPolicyVersion") }));
+        if (idempotencyKey.length < 8 || idempotencyKey.length > 200 || /[^\x20-\x7e]/.test(idempotencyKey)) return textResult({ code: "bad_request", message: "idempotencyKey must be 8–200 printable ASCII characters after trimming" }, true);
+        return textResult(await client.topUpWallet({ amountCents, idempotencyKey }));
       }
       case "create_webhook": {
         const url = arg<string>(args, "url");

@@ -202,7 +202,7 @@ export interface MaileryWalletTransaction {
   [key: string]: unknown;
 }
 
-/** Read the current country restrictions before gathering both declarations. */
+/** Historical country declarations retained for passive compatibility only. */
 export interface CheckoutCountryInput {
   /** Customer-declared ISO 3166-1 alpha-2 billing country. */
   billingCountry?: string;
@@ -218,13 +218,13 @@ export interface CheckoutCountryPolicy {
   blocked_list_effective_date: string;
   restricted_countries: string[];
   required_declarations: Array<"billingCountry" | "residenceCountry">;
-  /** Deprecated display hint. New purchases require both required_declarations. */
+  /** Historical declaration display hint; not a prerequisite for direct checkout. */
   declaration_bases: Array<"billing" | "residence">;
   disclosure_path: string;
   pricing_path: string;
 }
 
-export interface WalletTopupInput extends CheckoutCountryInput {
+export interface WalletTopupInput {
   /** USD cents to add. Minimum 1000 ($10.00). */
   amountCents: number;
   /** Caller-supplied idempotency key sent as Idempotency-Key (required). */
@@ -273,15 +273,10 @@ export interface MaileryUsage {
 
 export type CheckoutKind = "subscription" | "credit_pack";
 
-export interface CreateCheckoutInput extends CheckoutCountryInput {
-  kind?: CheckoutKind;
-  /** Paid subscription plan key: "pro" or "scale" (omit to default to "pro"). */
-  plan?: string;
-  /** Credit-pack size for kind:"credit_pack". */
-  credits?: number;
-  /** Persist and reuse this key for retries; a fresh key means a deliberate new purchase. */
-  idempotencyKey?: string;
-}
+/** Explicit purchase selection. Persist the caller key and reuse it on every retry. */
+export type CreateCheckoutInput =
+  | { kind: "subscription"; plan: "pro" | "scale"; idempotencyKey: string }
+  | { kind: "credit_pack"; credits: number; idempotencyKey: string };
 
 export interface BillingPortalResult {
   url: string;

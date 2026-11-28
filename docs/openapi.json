@@ -1474,7 +1474,7 @@
       },
       "SendAttachment": {
         "type": "object",
-        "description": "One attachment. Supply EITHER `content` (base64 of the file) OR `attachmentId` (an attachment already stored on this tenant, e.g. one that arrived inbound); supplying both is a 400. At most 10 attachments and 10 MiB decoded in total per message \u2014 the decoded ceiling that keeps the assembled MIME (base64 inflates by 4/3) far inside the provider's 40 MB message limit.",
+        "description": "One attachment. Supply EITHER `content` (base64 of the file) OR `attachmentId` (an attachment already stored on this tenant, e.g. one that arrived inbound); supplying both is a 400. At most 10 attachments and 10 MiB decoded in total per message — the decoded ceiling that keeps the assembled MIME (base64 inflates by 4/3) far inside the provider's 40 MB message limit.",
         "properties": {
           "filename": {
             "type": "string",
@@ -1822,7 +1822,7 @@
       },
       "MessageEvent": {
         "type": "object",
-        "description": "One provider delivery event on a message's timeline. Recorded from the same provider notification that drives the email.* customer webhooks, so the push and pull surfaces cannot disagree. Metadata only \u2014 never message bodies.",
+        "description": "One provider delivery event on a message's timeline. Recorded from the same provider notification that drives the email.* customer webhooks, so the push and pull surfaces cannot disagree. Metadata only — never message bodies.",
         "required": [
           "id",
           "message_id",
@@ -2459,97 +2459,69 @@
       },
       "CheckoutRequest": {
         "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "kind",
+          "checkoutProtocol"
+        ],
         "properties": {
           "kind": {
             "enum": [
-              "credit_pack",
-              "subscription"
+              "subscription",
+              "credit_pack"
             ]
           },
-          "credits": {
-            "type": "integer"
+          "checkoutProtocol": {
+            "const": "stripe-direct-v1"
           },
           "plan": {
             "enum": [
               "pro",
               "scale"
-            ],
-            "description": "Paid identity tier to subscribe to (defaults to 'pro'). The 'free' tier has no checkout."
+            ]
           },
-          "billingCountry": {
-            "type": "string",
-            "pattern": "^[A-Za-z]{2}$",
-            "description": "Customer-declared ISO 3166-1 alpha-2 billing country. Not inferred from IP, nationality or residence."
-          },
-          "residenceCountry": {
-            "type": "string",
-            "pattern": "^[A-Za-z]{2}$",
-            "description": "Independently declared ISO 3166-1 alpha-2 country of residence. Not inferred from billing country."
-          },
-          "countryPolicyVersion": {
-            "type": "string",
-            "description": "Exact version read from GET /api/v1/billing/countries after presenting its restrictions to the customer."
-          }
-        },
-        "description": " New purchases require the full country declaration. Omitting every current declaration field replays only an exact historical claim: checkout retains its original actor/kind/plan/credits fingerprint, and wallet retains its original amountCents fingerprint under the authenticated tenant and key. Missing claims fail country admission before insertion or provider I/O. Historical unpaid or unknown provider URLs are withheld on replay. Supplying any declaration never matches a legacy fingerprint. Retain the exact original countryPolicyVersion on retries; never substitute the current version.",
-        "not": {
-          "anyOf": [
-            {
-              "required": [
-                "country"
-              ]
-            },
-            {
-              "required": [
-                "countryBasis"
-              ]
-            }
-          ]
-        },
-        "allOf": [
-          {
-            "anyOf": [
-              {
-                "required": [
-                  "billingCountry",
-                  "residenceCountry",
-                  "countryPolicyVersion"
-                ]
-              },
-              {
-                "not": {
-                  "anyOf": [
-                    {
-                      "required": [
-                        "billingCountry"
-                      ]
-                    },
-                    {
-                      "required": [
-                        "residenceCountry"
-                      ]
-                    },
-                    {
-                      "required": [
-                        "countryPolicyVersion"
-                      ]
-                    },
-                    {
-                      "required": [
-                        "country"
-                      ]
-                    },
-                    {
-                      "required": [
-                        "countryBasis"
-                      ]
-                    }
-                  ]
-                }
-              }
+          "credits": {
+            "type": "integer",
+            "enum": [
+              1000,
+              5000,
+              20000
             ]
           }
-        ]
+        },
+        "oneOf": [
+          {
+            "properties": {
+              "kind": {
+                "const": "subscription"
+              }
+            },
+            "required": [
+              "plan"
+            ],
+            "not": {
+              "required": [
+                "credits"
+              ]
+            }
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "credit_pack"
+              }
+            },
+            "required": [
+              "credits"
+            ],
+            "not": {
+              "required": [
+                "plan"
+              ]
+            }
+          }
+        ],
+        "description": "Request sent by the current client. Choose one paid plan or one available credit pack. The hosted payment page collects the billing address."
       },
       "AccountDeleteRequest": {
         "type": "object",
@@ -2565,7 +2537,7 @@
       },
       "AccountExport": {
         "type": "object",
-        "description": "GDPR Art. 20 data export. The small collections (tenant, users, mailboxes, labels, api_keys, domains, subscriptions, credits) are complete on every page; messages (with full bodies and attachment metadata) are keyset-paginated on id ASC \u2014 walk messages.next_cursor until null and concatenate messages.data. Private warm-up feedback receipts have a separate bounded metadata/count page and next_cursor, including receipts after message deletion. Salt and recipient hashes are never exported.",
+        "description": "GDPR Art. 20 data export. The small collections (tenant, users, mailboxes, labels, api_keys, domains, subscriptions, credits) are complete on every page; messages (with full bodies and attachment metadata) are keyset-paginated on id ASC — walk messages.next_cursor until null and concatenate messages.data. Private warm-up feedback receipts have a separate bounded metadata/count page and next_cursor, including receipts after message deletion. Salt and recipient hashes are never exported.",
         "required": [
           "export_version",
           "generated_at",
@@ -3308,6 +3280,7 @@
       },
       "WalletTopupRequest": {
         "type": "object",
+        "additionalProperties": false,
         "required": [
           "amountCents"
         ],
@@ -3317,81 +3290,9 @@
             "minimum": 1000,
             "maximum": 100000,
             "description": "USD cents to add. Minimum 1000 ($10.00); presets are 1000, 2500, 5000, 10000. `amount_cents` is accepted as an alias."
-          },
-          "billingCountry": {
-            "type": "string",
-            "pattern": "^[A-Za-z]{2}$",
-            "description": "Customer-declared ISO 3166-1 alpha-2 billing country. Not inferred from IP, nationality or residence."
-          },
-          "residenceCountry": {
-            "type": "string",
-            "pattern": "^[A-Za-z]{2}$",
-            "description": "Independently declared ISO 3166-1 alpha-2 country of residence. Not inferred from billing country."
-          },
-          "countryPolicyVersion": {
-            "type": "string",
-            "description": "Exact version read from GET /api/v1/billing/countries after presenting its restrictions to the customer."
           }
         },
-        "description": " New purchases require the full country declaration. Omitting every current declaration field replays only an exact historical claim: checkout retains its original actor/kind/plan/credits fingerprint, and wallet retains its original amountCents fingerprint under the authenticated tenant and key. Missing claims fail country admission before insertion or provider I/O. Historical unpaid or unknown provider URLs are withheld on replay. Supplying any declaration never matches a legacy fingerprint. Retain the exact original countryPolicyVersion on retries; never substitute the current version.",
-        "not": {
-          "anyOf": [
-            {
-              "required": [
-                "country"
-              ]
-            },
-            {
-              "required": [
-                "countryBasis"
-              ]
-            }
-          ]
-        },
-        "allOf": [
-          {
-            "anyOf": [
-              {
-                "required": [
-                  "billingCountry",
-                  "residenceCountry",
-                  "countryPolicyVersion"
-                ]
-              },
-              {
-                "not": {
-                  "anyOf": [
-                    {
-                      "required": [
-                        "billingCountry"
-                      ]
-                    },
-                    {
-                      "required": [
-                        "residenceCountry"
-                      ]
-                    },
-                    {
-                      "required": [
-                        "countryPolicyVersion"
-                      ]
-                    },
-                    {
-                      "required": [
-                        "country"
-                      ]
-                    },
-                    {
-                      "required": [
-                        "countryBasis"
-                      ]
-                    }
-                  ]
-                }
-              }
-            ]
-          }
-        ]
+        "description": "Wallet amount in USD cents. New wallet funding is disabled."
       },
       "WalletTopupResult": {
         "type": "object",
@@ -4044,7 +3945,7 @@
         }
       },
       "BillingRequired": {
-        "description": "Paid-surface gate (the custom-domain routes): the tenant needs an active subscription or a positive credit balance backed by a qualifying grant (details.required is active_subscription_or_credits; details.hint names the upgrade command). The free-tier surface \u2014 key minting, the shared-domain mailbox, metered sending, message operations \u2014 never returns this for a verified tenant. When the newest subscription is past_due, details.past_due_recovery names the two recovery paths: fix_payment via POST /api/v1/billing/portal, or spend_credits (cancel the subscription in the portal and keep spending the remaining qualifying credit balance).",
+        "description": "Paid-surface gate (the custom-domain routes): the tenant needs an active subscription or a positive credit balance backed by a qualifying grant (details.required is active_subscription_or_credits; details.hint names the upgrade command). The free-tier surface — key minting, the shared-domain mailbox, metered sending, message operations — never returns this for a verified tenant. When the newest subscription is past_due, details.past_due_recovery names the two recovery paths: fix_payment via POST /api/v1/billing/portal, or spend_credits (cancel the subscription in the portal and keep spending the remaining qualifying credit balance).",
         "content": {
           "application/json": {
             "schema": {
@@ -4836,7 +4737,7 @@
           "Feedback"
         ],
         "summary": "Send product feedback",
-        "description": "Persists tenant-scoped product feedback via the @hasna/feedback SDK store. Any authenticated tenant actor (user session or API key) may submit \u2014 deliberately NOT billing-gated. Rate-limited to 30 per tenant and 60 per client IP per hour. The optional screenshot is a best-effort client PNG data URL (decoded, 6 MB size-cap, stored by reference \u2014 never embedded in the row) that never blocks the text.",
+        "description": "Persists tenant-scoped product feedback via the @hasna/feedback SDK store. Any authenticated tenant actor (user session or API key) may submit — deliberately NOT billing-gated. Rate-limited to 30 per tenant and 60 per client IP per hour. The optional screenshot is a best-effort client PNG data URL (decoded, 6 MB size-cap, stored by reference — never embedded in the row) that never blocks the text.",
         "requestBody": {
           "required": true,
           "content": {
@@ -4897,7 +4798,7 @@
                   },
                   "screenshot": {
                     "type": "string",
-                    "description": "Optional client-captured PNG data URL (data:image/png;base64,\u2026). Best-effort."
+                    "description": "Optional client-captured PNG data URL (data:image/png;base64,…). Best-effort."
                   }
                 }
               }
@@ -5121,25 +5022,20 @@
           "Billing"
         ],
         "summary": "Create a Stripe checkout URL",
-        "description": "Prepare a tenant/owner-bound order without opening Stripe. New attempts declare checkoutProtocol=stripe-terms-v1. The field is a client capability, not consent, and existing claim fingerprints remain unchanged. Unsupported old callers fail before a new claim or payment URL. Current order review and confirmation carry the exact protocol/version. Required whole-account Terms acceptance takes place only on Stripe and applies only on payment success. No F2 questions are collected at this opening. The same original purchase key permanently replays its order URL. Historical claims and evidence remain preserved. An uncertain confirmation returns checkout_outcome_ambiguous and requires reconciliation of the same order.",
+        "description": "Returns the hosted payment URL for the selected plan or credit pack. The buyer enters their billing address and completes payment there. Use the same selection and purchase key on every retry. If the outcome is uncertain, retain the key and check the purchase status. Existing orders created by older clients keep their original protocol.",
         "requestBody": {
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/CheckoutRequest",
-                "properties": {
-                  "checkoutProtocol": {
-                    "const": "stripe-terms-v1",
-                    "description": "Required for a new claim. Omitted only for exact historical replay. Capability only, never acceptance."
-                  }
-                }
+                "$ref": "#/components/schemas/CheckoutRequest"
               }
             }
-          }
+          },
+          "required": true
         },
         "responses": {
           "200": {
-            "description": "Original or replayed Checkout URL",
+            "description": "Payment URL, or a completion URL when the purchase was already fulfilled.",
             "content": {
               "application/json": {
                 "schema": {
@@ -5157,19 +5053,19 @@
             }
           },
           "403": {
-            "description": "checkout_country_restricted, owner-session refusal, or email_verification_required"
+            "description": "An owner session and verified email are required."
           },
           "409": {
-            "description": "subscription_exists, idempotency_key_conflict, idempotency_request_in_progress or checkout_outcome_ambiguous. An uncertain attempt never starts another provider session. checkout_country_policy_changed or idempotency_key_conflict when the declaration or policy differs. Retain the original purchase key."
+            "description": "An existing subscription, conflicting key, in-progress request or uncertain checkout outcome. Keep the original purchase key."
           },
           "429": {
             "description": "Checkout rate limited; retry after the Retry-After header"
           },
           "400": {
-            "description": "Invalid paid plan or Idempotency-Key; checkout_country_required or checkout_country_invalid"
+            "description": "Invalid purchase key or selection, or a country field supplied to direct checkout."
           },
           "503": {
-            "description": "billing_not_configured: billing, or on a live-mode server the selected plan's catalogue price, is not configured. Nothing is claimed and no checkout is created."
+            "description": "A payment catalogue or matching Terms publication is unavailable."
           },
           "428": {
             "description": "A new paid-entry admission requires tenant owner acceptance of the exact current Terms. Idempotent replays and reconciliation retain their original admission."
@@ -5179,8 +5075,8 @@
           {
             "name": "Idempotency-Key",
             "in": "header",
-            "required": false,
-            "description": "Stable caller-owned purchase intent; reuse across retries. Omitted only for the permanent tenant/actor/request legacy-intent fence.",
+            "required": true,
+            "description": "Stable key for this purchase. Reuse it after a timeout or uncertain outcome.",
             "schema": {
               "type": "string",
               "minLength": 8,
@@ -5340,7 +5236,7 @@
           {
             "name": "updatedSince",
             "in": "query",
-            "description": "ISO timestamp. Transparently routes this list to the delta feed (created-or-changed since the watermark, ordered by updated_at ASC) \u2014 see GET /messages/changes. Alias: updated_since. Cannot be combined with q/group/direction/threadId (that is a 400).",
+            "description": "ISO timestamp. Transparently routes this list to the delta feed (created-or-changed since the watermark, ordered by updated_at ASC) — see GET /messages/changes. Alias: updated_since. Cannot be combined with q/group/direction/threadId (that is a 400).",
             "schema": {
               "type": "string",
               "format": "date-time"
@@ -5597,10 +5493,10 @@
           "Messages"
         ],
         "summary": "Send hosted mail from an outbound-ready tenant domain or the shared subdomain",
-        "description": "Sends from a tenant-owned domain require the full domain-readiness gates and spend credits. Sends from the shared subdomain (MAILERY_SHARED_DOMAIN) skip the per-tenant domain gates; free-plan tenants are metered against the plan's monthly allowance (3,000 sends per UTC calendar month, no rollover), then any purchased credit balance. The message is assembled as raw RFC 5322 MIME and dispatched through the provider's raw content path, which is what carries attachments, In-Reply-To/References threading and a server-generated Message-Id on the sending domain (never caller-supplied: it is the identity a reply threads back to). Gate order, unchanged by the raw-MIME path: tenant suspension, request validation (recipients, attachments, headers, threading), mailbox ownership, shared-domain reputation kill-switch, sender-domain readiness, recipient suppression, referenced-attachment resolution, MIME assembly, metering, message row, dispatch. Status honesty: in live mode the message is persisted as queued and flips to sent only after SES accepted the dispatch (provider_message_id carries the SES id); on a server with MAILERY_MAIL_MODE != live no dispatch runs \u2014 the send is recorded with status test_sent, sent_at stays null, provider_message_id is null, and nothing is metered.",
+        "description": "Sends from a tenant-owned domain require the full domain-readiness gates and spend credits. Sends from the shared subdomain (MAILERY_SHARED_DOMAIN) skip the per-tenant domain gates; free-plan tenants are metered against the plan's monthly allowance (3,000 sends per UTC calendar month, no rollover), then any purchased credit balance. The message is assembled as raw RFC 5322 MIME and dispatched through the provider's raw content path, which is what carries attachments, In-Reply-To/References threading and a server-generated Message-Id on the sending domain (never caller-supplied: it is the identity a reply threads back to). Gate order, unchanged by the raw-MIME path: tenant suspension, request validation (recipients, attachments, headers, threading), mailbox ownership, shared-domain reputation kill-switch, sender-domain readiness, recipient suppression, referenced-attachment resolution, MIME assembly, metering, message row, dispatch. Status honesty: in live mode the message is persisted as queued and flips to sent only after SES accepted the dispatch (provider_message_id carries the SES id); on a server with MAILERY_MAIL_MODE != live no dispatch runs — the send is recorded with status test_sent, sent_at stays null, provider_message_id is null, and nothing is metered.",
         "responses": {
           "202": {
-            "description": "Accepted message. Live mode: status sent after the SES dispatch (queued is the pre-dispatch state). Non-live mode: status test_sent \u2014 recorded, not dispatched; provider_message_id is null. With an Idempotency-Key the body also carries `replayed` and `idempotency_key`.",
+            "description": "Accepted message. Live mode: status sent after the SES dispatch (queued is the pre-dispatch state). Non-live mode: status test_sent — recorded, not dispatched; provider_message_id is null. With an Idempotency-Key the body also carries `replayed` and `idempotency_key`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -5681,7 +5577,7 @@
             "name": "Idempotency-Key",
             "in": "header",
             "required": false,
-            "description": "YOUR stable key for this send (8-200 characters), optional. A repeated key with the same body replays the original response \u2014 marked `replayed: true` and echoed in the `Idempotent-Replay` response header \u2014 instead of sending, and metering, a second email; the same key with a different body is 409 idempotency_key_conflict. The FIRST terminal outcome (success or failure) is bound to the key, so a genuine retry after a terminal failure needs a fresh key. Callers supply their own key: no Mailery layer (server, SDK, CLI or MCP) ever invents one, because a key invented per attempt protects nothing and one invented per process would collapse two different sends into one. `idempotencyKey` in the body is accepted for transports that cannot set headers; the header wins.",
+            "description": "YOUR stable key for this send (8-200 characters), optional. A repeated key with the same body replays the original response — marked `replayed: true` and echoed in the `Idempotent-Replay` response header — instead of sending, and metering, a second email; the same key with a different body is 409 idempotency_key_conflict. The FIRST terminal outcome (success or failure) is bound to the key, so a genuine retry after a terminal failure needs a fresh key. Callers supply their own key: no Mailery layer (server, SDK, CLI or MCP) ever invents one, because a key invented per attempt protects nothing and one invented per process would collapse two different sends into one. `idempotencyKey` in the body is accepted for transports that cannot set headers; the header wins.",
             "schema": {
               "type": "string",
               "minLength": 8,
@@ -5707,7 +5603,7 @@
           "Messages"
         ],
         "summary": "Send up to 100 hosted messages in one call",
-        "description": "Each message takes the same body as POST /messages/send, may carry its own idempotencyKey, and gets its own result; one message's failure never aborts the batch. Every gate a single send passes runs for every message, in the same order. Metering: the meter is drawn ONCE, up front, in one transaction, for every message in the batch \u2014 all-or-nothing, so an unaffordable batch is one clean 402 send_limit_reached / insufficient_credits before anything is sent. Afterwards the units of messages that never reached the provider are returned: a message that failed strictly BEFORE its dispatch, and a message that replayed an earlier idempotency result (that original send drew and kept its own unit). A message that failed AFTER its dispatch KEEPS its unit \u2014 the provider may have accepted it \u2014 and its row records sendOutcome \"ambiguous\", exactly as a single send does. If the batch itself fails with an infrastructure error, nothing is refunded: how many messages reached the provider is unknown, and the safe side of that is over-charging, not free sends. Rate limit: the published per-tenant send limit (MAILERY_SEND_RATE_LIMIT_PER_MINUTE, 60/min) counts ONE UNIT PER MESSAGE, so batching is not a way around the throttle that protects shared sending reputation. A batch that does not fit the remaining window is refused with 429 before anything is metered or sent \u2014 which also means the effective maximum batch is min(100, the remaining per-minute allowance). Requires mail_write; available on the Free plan. If status bookkeeping fails, send_state_write_failed carries message_id and send_outcome (ambiguous or not_dispatched). A provider-dispatched attempt retains its unit even if its stored row still looks queued; reuse the original idempotency key and reconcile the message reference.",
+        "description": "Each message takes the same body as POST /messages/send, may carry its own idempotencyKey, and gets its own result; one message's failure never aborts the batch. Every gate a single send passes runs for every message, in the same order. Metering: the meter is drawn ONCE, up front, in one transaction, for every message in the batch — all-or-nothing, so an unaffordable batch is one clean 402 send_limit_reached / insufficient_credits before anything is sent. Afterwards the units of messages that never reached the provider are returned: a message that failed strictly BEFORE its dispatch, and a message that replayed an earlier idempotency result (that original send drew and kept its own unit). A message that failed AFTER its dispatch KEEPS its unit — the provider may have accepted it — and its row records sendOutcome \"ambiguous\", exactly as a single send does. If the batch itself fails with an infrastructure error, nothing is refunded: how many messages reached the provider is unknown, and the safe side of that is over-charging, not free sends. Rate limit: the published per-tenant send limit (MAILERY_SEND_RATE_LIMIT_PER_MINUTE, 60/min) counts ONE UNIT PER MESSAGE, so batching is not a way around the throttle that protects shared sending reputation. A batch that does not fit the remaining window is refused with 429 before anything is metered or sent — which also means the effective maximum batch is min(100, the remaining per-minute allowance). Requires mail_write; available on the Free plan. If status bookkeeping fails, send_state_write_failed carries message_id and send_outcome (ambiguous or not_dispatched). A provider-dispatched attempt retains its unit even if its stored row still looks queued; reuse the original idempotency key and reconcile the message reference.",
         "parameters": [
           {
             "name": "Idempotency-Key",
@@ -5733,7 +5629,7 @@
         },
         "responses": {
           "200": {
-            "description": "Batch accepted and run. Per-message outcomes are in `results`; `metering` states what was drawn, kept and returned. A batch where every message failed is still a 200 \u2014 read `failed` and the per-message errors.",
+            "description": "Batch accepted and run. Per-message outcomes are in `results`; `metering` states what was drawn, kept and returned. A batch where every message failed is still a 200 — read `failed` and the per-message errors.",
             "content": {
               "application/json": {
                 "schema": {
@@ -5743,7 +5639,7 @@
             }
           },
           "400": {
-            "description": "bad_request (messages is missing, empty, carries more than 100 entries, or an entry is not an object \u2014 the message names the index) / idempotency_key_invalid (a per-item key outside 8-200 characters, the message names the index). Every one of these is raised BEFORE the meter is drawn, so the batch is metered not at all and sends nothing.",
+            "description": "bad_request (messages is missing, empty, carries more than 100 entries, or an entry is not an object — the message names the index) / idempotency_key_invalid (a per-item key outside 8-200 characters, the message names the index). Every one of these is raised BEFORE the meter is drawn, so the batch is metered not at all and sends nothing.",
             "content": {
               "application/json": {
                 "schema": {
@@ -6854,7 +6750,7 @@
             }
           },
           "500": {
-            "description": "Transient handler failure \u2014 Stripe retries"
+            "description": "Transient handler failure — Stripe retries"
           },
           "503": {
             "description": "Webhook not configured or retryable"
@@ -6970,7 +6866,7 @@
           }
         ],
         "summary": "Preflight an audit purge",
-        "description": "Reports what POST /api/v1/admin/audit/purge would delete \u2014 the admin_audit row count under the cutoff, the cutoff itself (now minus 24 months) and the scope \u2014 and mints a short-lived apply token bound to exactly those values and to the requesting actor. Read-only; deletes nothing.",
+        "description": "Reports what POST /api/v1/admin/audit/purge would delete — the admin_audit row count under the cutoff, the cutoff itself (now minus 24 months) and the scope — and mints a short-lived apply token bound to exactly those values and to the requesting actor. Read-only; deletes nothing.",
         "responses": {
           "200": {
             "description": "Count, cutoff, scope and the bound apply token",
@@ -8138,7 +8034,7 @@
           "Billing"
         ],
         "summary": "Add funds to the prepaid wallet",
-        "description": "First paid opening: new wallet funding is disabled (409 wallet_funding_disabled). Existing exact-key replay and observation-only reconciliation remain available. Opens a one-time Stripe Checkout Session that credits the wallet on `checkout.session.completed`. Owner session and a verified email are required, the same 10/hour limit as POST /api/v1/billing/checkout applies, and an Idempotency-Key header is REQUIRED so a retry replays the same session instead of opening a second payable one. Lost provider results, local persistence failures or unresolved success bookkeeping return checkout_outcome_ambiguous: keep the original key and reconcile that attempt before another purchase. An expired claim lease cannot start another session. First read GET /api/v1/billing/countries and present the list before payment. Requires independently declared billingCountry, residenceCountry, and countryPolicyVersion. Either listed country is refused before provider I/O. The pair is bound to the authenticated actor and purchase fingerprint and copied to Stripe metadata. Stripe billing-address editing is not locked or independently verified.  New purchases require the full country declaration. Omitting every current declaration field replays only an exact historical claim: checkout retains its original actor/kind/plan/credits fingerprint, and wallet retains its original amountCents fingerprint under the authenticated tenant and key. Missing claims fail country admission before insertion or provider I/O. Supplying any declaration never matches a legacy fingerprint. Retain the exact original countryPolicyVersion on retries; never substitute the current version. A historical wallet claim containing only an opaque provider URL and amount has no exact claim-to-session binding: its URL is withheld with 409 checkout_outcome_ambiguous even when a separate wallet session is funded. Wallet ledger and overview reads remain available. Declared pending wallet URL replays recheck the current country policy and wallet funding gate. Exact pre-country wallet replay projects only the historical terminal status409 request_outcome_ambiguous error to checkout_outcome_ambiguous with same-key reconciliation advice. Stored claim bytes and every unrelated terminal outcome remain unchanged.",
+        "description": "New wallet funding is disabled. To retry a previous amount-only request, keep its original purchase key and amount. An unresolved attempt returns checkout_outcome_ambiguous. Wallet balance and transaction history remain available.",
         "parameters": [
           {
             "name": "Idempotency-Key",
@@ -8173,7 +8069,7 @@
             }
           },
           "400": {
-            "description": "Amount below the $10 minimum, above the maximum, or a missing/invalid Idempotency-Key; checkout_country_required or checkout_country_invalid"
+            "description": "Invalid amount or purchase key."
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -8191,7 +8087,7 @@
             "description": "A new paid-entry admission requires tenant owner acceptance of the exact current Terms. Idempotent replays and reconciliation retain their original admission."
           },
           "409": {
-            "description": "checkout_outcome_ambiguous for an unresolved payable attempt, idempotency_request_in_progress, checkout_country_policy_changed or idempotency_key_conflict. Retain the original purchase key and reconcile it before starting another purchase. First paid opening: new wallet funding is disabled (409 wallet_funding_disabled)."
+            "description": "New wallet funding is disabled (wallet_funding_disabled). For a conflicting, in-progress or uncertain attempt, keep the original key and check its status."
           }
         }
       }
@@ -8521,7 +8417,7 @@
         "tags": [
           "Billing"
         ],
-        "summary": "Read current paid-checkout restrictions before preparing payment",
+        "summary": "Read checkout country policy metadata",
         "security": [],
         "responses": {
           "200": {

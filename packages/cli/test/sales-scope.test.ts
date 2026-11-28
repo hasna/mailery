@@ -7,7 +7,7 @@ const target = "http://127.0.0.1:55586";
 const refusal = (code: string) => ({ status: 409, body: { error: { code, message: "Sales capability is unavailable" } } });
 const quote = { token: "synthetic-quote", domain: "owned.example", quoted_price_cents: 1500, currency: "usd", expires_at: "2030-01-01T00:00:00Z" };
 for (const [command, code] of [
-  [["billing", "add-funds", "10", "--yes", "--replay-legacy", "--idempotency-key", "original-request"], "wallet_funding_disabled"],
+  [["billing", "add-funds", "10", "--yes", "--idempotency-key", "original-request"], "wallet_funding_disabled"],
   [["domains", "buy", "owned.example", "--yes", "--max-price-cents", "1500", "--currency", "usd", "--idempotency-key", "original-request"], "domain_sales_disabled"],
   [["domains", "setup", "owned.example", "--buy", "--yes", "--max-price-cents", "1500", "--currency", "usd", "--idempotency-key", "original-request"], "domain_sales_disabled"],
   [["domains", "renew", "domain-id", "--yes", "--idempotency-key", "original-request"], "domain_sales_disabled"],

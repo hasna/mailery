@@ -262,6 +262,38 @@ describe("domain purchase (P5, live)", () => {
   });
 });
 
+describe("signup verification delivery", () => {
+  for (const [sent, guidance] of [
+    [false, "We couldn't send the verification email"],
+    [true, "Open the link in your verification email"],
+    [undefined, "Check your inbox for a verification link"],
+  ] as const) {
+    test(`reports delivery status ${sent} for an unverified signup`, async () => {
+      const version = "a".repeat(64);
+      const response = {
+        user: { ...USER, emailVerifiedAt: null }, tenant: TENANT, token: SESSION,
+        email_verification_required: true, email_verification_sent: sent,
+      };
+      const options = { route: (call: { path: string }) => {
+        if (call.path === "/api/v1/terms/current") return { body: { version, url: `/api/v1/terms/versions/${version}` } };
+        if (call.path === "/api/v1/auth/signup") return { status: 201, body: response };
+      } };
+      const args = ["signup", "--accept-terms", version, "--email", USER.email, "--password", "Synthetic password 1234"];
+      const human = harness(options);
+      await runCli(argv(...args), human.deps);
+      expect(human.out()).toContain(guidance);
+      expect(human.out()).not.toContain("Next: `mailery keys create");
+      const machine = harness(options);
+      await runCli(argv(...args, "--json"), machine.deps);
+      const { data, ok } = parseJsonOut(machine.out());
+      expect(ok).toBe(true);
+      expect(data).toMatchObject({ email_verification_required: true });
+      if (sent === undefined) expect(data).not.toHaveProperty("email_verification_sent");
+      else expect(data).toHaveProperty("email_verification_sent", sent);
+    });
+  }
+});
+
 describe("credential storage hardening", () => {
   test("signup does NOT store the session token, only prints it once", async () => {
     const h = harness({ route: (c) => c.path === "/api/v1/terms/current" ? { body: { version: "a".repeat(64), url: "/api/v1/terms/versions/" + "a".repeat(64) } } : c.path === "/api/v1/auth/signup" ? { status: 201, body: { token: SESSION, user: USER, tenant: TENANT } } : undefined });

@@ -652,13 +652,17 @@ export function buildProgram(deps: CliDeps): Command {
         return;
       }
       const result = await client.signup({ email: opts.email, password, name: opts.name, inviteCode: opts.inviteCode, acceptedTerms: true, termsVersion: opts.acceptTerms });
-      ok(deps, json, { user: result.user, tenant: result.tenant, token: result.token, terms }, [
+      const { email_verification_sent, email_verification_required } = result;
+      let verificationHint: string = countryCopy.signupMailUnknown;
+      if (email_verification_sent === false) verificationHint = countryCopy.signupMailFailed;
+      if (email_verification_sent === true) verificationHint = countryCopy.signupMailSent;
+      ok(deps, json, { user: result.user, tenant: result.tenant, token: result.token, terms, email_verification_sent, email_verification_required }, [
         `Signed up as ${result.user.email} (tenant ${result.tenant.slug}).`,
         `Session token (shown once): ${result.token}`,
         `Store it securely: export MAILERY_SESSION_TOKEN='${result.token}'`,
-        result.user.emailVerifiedAt ? "" : "Verify your email: open the one-time link we just sent (a browser step), then confirm from the terminal with `mailery verify`.",
+        result.user.emailVerifiedAt ? "" : verificationHint,
         "You're on the Free plan: 1 mailbox on the shared subdomain + 3,000 emails/mo — no subscription needed.",
-        "Next: `mailery keys create --scopes full`, then `mailery mailboxes create <name>@<shared-domain>`.",
+        email_verification_required && !result.user.emailVerifiedAt ? "" : "Next: `mailery keys create --scopes full`, then `mailery mailboxes create <name>@<shared-domain>`.",
         countryCopy.signupPaidHint,
       ].filter(Boolean));
     }, error => discoveredTerms ? withTermsDiscovery(error, discoveredTerms, resolveBaseUrl(deps.env)) : error);

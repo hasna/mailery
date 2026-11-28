@@ -1713,10 +1713,11 @@ export function buildProgram(deps: CliDeps): Command {
     .option("--group <group>", "Folder/group, e.g. inbox, sent, spam")
     .option("--q <query>", "Full-text search query")
     .option("--mailbox <id>", "Restrict to a mailbox id")
+    .option("--thread-id <id>", countryCopy.inboxThreadOption)
     .option("--direction <direction>", "inbound or outbound");
   inbox.action(async () => {
     const json = jsonOf(inbox, deps);
-    const opts = inbox.opts<{ watch?: boolean; interval: string; limit: string; cursor?: string; group?: string; q?: string; mailbox?: string; direction?: string }>();
+    const opts = inbox.opts<{ watch?: boolean; interval: string; limit: string; cursor?: string; group?: string; q?: string; mailbox?: string; threadId?: string; direction?: string }>();
     await run(deps, json, async () => {
       if (opts.cursor && opts.watch) {
         fail(deps, json, { code: "cli_usage_error", message: "--cursor cannot be combined with --watch", hint: "Page through results with --cursor, or stream live arrivals with --watch." });
@@ -1727,6 +1728,7 @@ export function buildProgram(deps: CliDeps): Command {
         group: opts.group,
         q: opts.q,
         mailboxId: opts.mailbox,
+        threadId: opts.threadId,
         direction: opts.direction as "inbound" | "outbound" | undefined,
         limit: Math.max(1, Number(opts.limit) || 25),
         cursor: opts.cursor,

@@ -87,6 +87,7 @@ mailery mailboxes create yourbot@agents.mailery.co --json
 mailery send --from yourbot@agents.mailery.co --to human@example.com --subject "hi" --text "sent by an agent"
 mailery inbox --json
 mailery inbox --watch          # stream new messages as they arrive
+mailery inbox --thread-id <id> # list one conversation; also works with --watch
 mailery read <message-id> --json
 ```
 
